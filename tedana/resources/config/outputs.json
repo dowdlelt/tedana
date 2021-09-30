@@ -4,11 +4,11 @@
         "bidsv1.5.0": "desc-adaptiveGoodSignal_mask"
     },
     "t2star img": {
-        "orig": "t2sv",
+        "orig": "t2svG",
         "bidsv1.5.0": "T2starmap"
     },
     "s0 img": {
-        "orig": "s0v",
+        "orig": "s0vG",
         "bidsv1.5.0": "S0map"
     },
     "combined img": {
@@ -47,13 +47,13 @@
         "orig": "lowk_ts_OC",
         "bidsv1.5.0": "desc-optcomRejected_bold"
     },
-    "full t2star img": {
-        "orig": "t2svG",
-        "bidsv1.5.0": "desc-full_T2starmap"
+    "limited t2star img": {
+        "orig": "t2sv",
+        "bidsv1.5.0": "desc-limited_T2starmap"
     },
-    "full s0 img": {
-        "orig": "s0vG",
-        "bidsv1.5.0": "desc-full_S0map"
+    "limited s0 img": {
+        "orig": "s0v",
+        "bidsv1.5.0": "desc-limited_S0map"
     },
     "whitened img": {
         "orig": "ts_OC_whitened",
@@ -63,9 +63,9 @@
         "orig": "e{echo}_PCA_comp",
         "bidsv1.5.0": "echo-{echo}_desc-PCA_components"
     },
-    "echo R2 PCA split img": {
-        "orig": "e{echo}_PCA_R2",
-        "bidsv1.5.0": "echo-{echo}_desc-PCAR2ModelPredictions_components"
+    "echo T2 PCA split img": {
+        "orig": "e{echo}_PCA_T2",
+        "bidsv1.5.0": "echo-{echo}_desc-PCAT2ModelPredictions_components"
     },
     "echo S0 PCA split img": {
         "orig": "e{echo}_PCA_S0",
@@ -83,9 +83,9 @@
         "orig": "e{echo}_ICA_comp",
         "bidsv1.5.0": "echo-{echo}_desc-ICA_components"
     },
-    "echo R2 ICA split img": {
-        "orig": "e{echo}_ICA_R2",
-        "bidsv1.5.0": "echo-{echo}_desc-ICAR2ModelPredictions_components"
+    "echo T2 ICA split img": {
+        "orig": "e{echo}_ICA_T2",
+        "bidsv1.5.0": "echo-{echo}_desc-ICAT2ModelPredictions_components"
     },
     "echo S0 ICA split img": {
         "orig": "e{echo}_ICA_S0",

@@ -1,5 +1,6 @@
-The tedana pipeline
-===================
+###########################
+tedana's denoising approach
+###########################
 
 ``tedana`` works by decomposing multi-echo BOLD data via principal component analysis (PCA)
 and independent component analysis (ICA).
@@ -18,8 +19,12 @@ This is performed in a series of steps, including:
 .. image:: /_static/tedana-workflow.png
   :align: center
 
+We provide more detail on each step below.
+The figures shown in this walkthrough are generated in the `provided notebooks <https://github.com/ME-ICA/tedana/tree/joss/docs/notebooks>`_.
+
+***************
 Multi-echo data
-```````````````
+***************
 
 Here are the echo-specific time series for a single voxel in an example
 resting-state scan with 8 echoes.
@@ -31,8 +36,11 @@ manner.
 
 .. image:: /_static/a02_echo_value_distributions.png
 
+
+************************
 Adaptive mask generation
-````````````````````````
+************************
+
 :func:`tedana.utils.make_adaptive_mask`
 
 Longer echo times are more susceptible to signal dropout, which means that
@@ -60,8 +68,11 @@ value for that voxel in the adaptive mask.
   :width: 600 px
   :align: center
 
+
+*******************************
 Monoexponential decay model fit
-```````````````````````````````
+*******************************
+
 :func:`tedana.decay.fit_decay`
 
 The next step is to fit a monoexponential decay model to the data in order to
@@ -99,12 +110,9 @@ this voxel), so the line is fit to all available data.
     ``tedana`` actually performs and uses two sets of :math:`T_{2}^*`/:math:`S_0` model fits.
     In one case, ``tedana`` estimates :math:`T_{2}^*` and :math:`S_0` for voxels with good signal in at
     least two echoes.
-    The resulting "limited" :math:`T_{2}^*` and :math:`S_0` maps are used throughout
-    most of the pipeline.
     In the other case, ``tedana`` estimates :math:`T_{2}^*` and :math:`S_0` for voxels
     with good data in only one echo as well, but uses the first two echoes for those voxels.
-    The resulting "full" :math:`T_{2}^*` and :math:`S_0` maps are used to generate the
-    optimally combined data.
+    The resulting "full" :math:`T_{2}^*` and :math:`S_0` maps are used throughout the rest of the pipeline.
 
 .. image:: /_static/a05_loglinear_regression.png
 
@@ -125,10 +133,13 @@ We can also see where :math:`T_{2}^*` lands on this curve.
 
 .. image:: /_static/a07_monoexponential_decay_model_with_t2.png
 
+
 .. _optimal combination:
 
+*******************
 Optimal combination
-```````````````````
+*******************
+
 :func:`tedana.combine.make_optcom`
 
 Using the :math:`T_{2}^*` estimates, ``tedana`` combines signal across echoes using a
@@ -168,8 +179,11 @@ This optimally combined data is written out as **desc-optcom_bold.nii.gz**
     We do, however, make it accessible as an alternative combination method
     in :func:`tedana.workflows.t2smap_workflow`.
 
+
+*********
 Denoising
-`````````
+*********
+
 The next step is an attempt to remove noise from the data.
 This process can be broadly separated into three steps: **decomposition**,
 **metric calculation** and **component selection**.
@@ -185,8 +199,10 @@ to produce the denoised data output.
 .. _independent component Analysis (ICA): https://en.wikipedia.org/wiki/Independent_component_analysis
 
 
+******
 TEDPCA
-``````
+******
+
 :func:`tedana.decomposition.tedpca`
 
 The next step is to dimensionally reduce the data with TE-dependent principal
@@ -267,10 +283,13 @@ in a dimensionally reduced version of the dataset which is then used in the
 .. _here: https://en.wikipedia.org/wiki/Kullback%E2%80%93Leibler_divergence#Relationship_between_models_and_reality
 .. _MDL: https://en.wikipedia.org/wiki/Minimum_description_length
 
+
 .. _TEDICA:
 
+******
 TEDICA
-``````
+******
+
 :func:`tedana.decomposition.tedica`
 
 Next, ``tedana`` applies TE-dependent independent component analysis (ICA) in
@@ -323,8 +342,10 @@ yielding a denoised timeseries, which is saved as **desc-optcomDenoised_bold.nii
 .. image:: /_static/a15_denoised_data_timeseries.png
 
 
+*********************************************
 Removal of spatially diffuse noise (optional)
-`````````````````````````````````````````````
+*********************************************
+
 :func:`tedana.gscontrol.gscontrol_raw`, :func:`tedana.gscontrol.gscontrol_mmix`
 
 Due to the constraints of ICA, TEDICA is able to identify and remove spatially
