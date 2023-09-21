@@ -6,6 +6,7 @@ import logging
 import numpy as np
 import scipy
 from scipy import stats
+from tqdm import tqdm
 
 from tedana import utils
 
@@ -156,8 +157,13 @@ def fit_monoexponential(data_cat, echo_times, adaptive_mask, report=True):
 
         # perform a monoexponential fit of echo times against MR signal
         # using loglin estimates as initial starting points for fit
+
+        # Ignore these warnings, they just get in the way. 
+        import warnings
+        warnings.filterwarnings("ignore", message="Covariance of the parameters could not be estimated")
+
         fail_count = 0
-        for voxel in voxel_idx:
+        for voxel in tqdm(voxel_idx):
             try:
                 popt, cov = scipy.optimize.curve_fit(
                     monoexponential,
