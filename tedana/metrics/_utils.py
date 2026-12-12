@@ -1,14 +1,18 @@
 """Miscellaneous utility functions for metric calculation."""
 
 import logging
+from typing import Dict, List
 
 import numpy as np
+import numpy.typing as npt
 from scipy import stats
 
 LGR = logging.getLogger("GENERAL")
 
 
-def dependency_resolver(dict_, requested_metrics, base_inputs):
+def dependency_resolver(
+    dict_: Dict, requested_metrics: List[str], base_inputs: List[str]
+) -> List[str]:
     """Identify all necessary metrics based on a list of requested metrics.
 
     This also determines which metrics each requested metric requires to be calculated,
@@ -55,10 +59,24 @@ def dependency_resolver(dict_, requested_metrics, base_inputs):
         if escape_counter >= 10:
             LGR.warning("dependency_resolver in infinite loop. Escaping early.")
             break
+
+    # Check for deprecated metrics and raise an error if they are used
+    deprecated_metrics = {
+        "map Z": "map weight",
+        "map Z clusterized": "map weight clusterized",
+    }
+    msg = []
+    for metric in deprecated_metrics:
+        if metric in required_metrics:
+            msg.append(f"{metric}: Use {deprecated_metrics[metric]} instead.")
+    if msg:
+        msg = "\n\t- ".join(msg)
+        raise ValueError(f"The following metrics are no longer supported:\n\t- {msg}")
+
     return required_metrics
 
 
-def determine_signs(weights, axis=0):
+def determine_signs(weights: npt.NDArray, axis: int = 0) -> npt.NDArray:
     """Determine component-wise optimal signs using voxel-wise parameter estimates.
 
     Parameters
@@ -66,6 +84,9 @@ def determine_signs(weights, axis=0):
     weights : (S x C) array_like
         Parameter estimates for optimally combined data against the mixing
         matrix.
+    axis : int
+        The axis to calculate the weights over.
+        Default is 0
 
     Returns
     -------
@@ -75,20 +96,22 @@ def determine_signs(weights, axis=0):
     """
     # compute skews to determine signs based on unnormalized weights,
     signs = stats.skew(weights, axis=axis)
+    # Handle NaN values and zeros
+    signs = np.nan_to_num(signs, nan=1.0)
     signs[signs == 0] = 1  # Default to not flipping
     signs /= np.abs(signs)
     return signs.astype(int)
 
 
-def flip_components(*args, signs):
+def flip_components(*args: npt.NDArray, signs: npt.NDArray) -> npt.NDArray:
     """Flip an arbitrary set of input arrays based on a set of signs.
 
     Parameters
     ----------
     *args : array_like
-        Any number of arrays with one dimension the same length as signs.
-        If multiple dimensions share the same size as signs, behavior of this
-        function will be unpredictable.
+        Any number of arrays whose last dimension (components) is the same length as signs.
+        Other dimensions may have the same length, e.g., a mixing matrix with as many
+        components as (retained) volumes.
     signs : array_like of :obj:`int`
         Array of +/- 1 by which to flip the values in each argument.
 
@@ -99,45 +122,60 @@ def flip_components(*args, signs):
     """
     assert signs.ndim == 1, 'Argument "signs" must be one-dimensional.'
     for arg in args:
-        assert len(signs) in arg.shape, (
-            'Size of argument "signs" must match size of one dimension in '
-            "each of the input arguments."
-        )
-        assert sum(x == len(signs) for x in arg.shape) == 1, (
-            "Only one dimension of each input argument can match the length "
-            'of argument "signs".'
+        assert arg.shape[-1] == len(signs), (
+            'Size of argument "signs" must match the size of the last (component) '
+            "dimension of each input argument."
         )
     # correct mixing & weights signs based on spatial distribution tails
     return [arg * signs for arg in args]
 
 
-def check_mask(data, mask):
-    """Check that no zero-variance voxels remain in masked data.
+def get_value_thresholds(
+    *,
+    maps: np.ndarray,
+    proportion_threshold: float = None,
+    value_threshold: float = None,
+) -> np.ndarray:
+    """Get value thresholds for maps.
 
     Parameters
     ----------
-    data : (S [x E] x T) array_like
-        Data to be masked and evaluated.
-    mask : (S) array_like
-        Boolean mask.
+    maps : (M x C) array_like
+        Maps for which to calculate thresholds.
+    proportion_threshold : float, optional
+        Percentile threshold to determine from absolute values of maps. Values between 0 and 100.
+        Only one of value_threshold or proportion_threshold should be provided.
+        Default is None.
+    value_threshold : float, optional
+        Value threshold to convert into a component-length array of thresholds.
+        Only one of value_threshold or proportion_threshold should be provided.
+        Default is None.
 
-    Raises
-    ------
-    ValueError
+    Returns
+    -------
+    value_threshold : (C) array_like
+        Value thresholds for each map.
     """
-    assert data.ndim <= 3
-    assert mask.shape[0] == data.shape[0]
-    masked_data = data[mask, ...]
-    dims_to_check = list(range(1, data.ndim))
-    for dim in dims_to_check:
-        # ignore singleton dimensions
-        if masked_data.shape[dim] == 1:
-            continue
+    # One threshold must be provided, but not both
+    if (value_threshold is not None) != (proportion_threshold is None):
+        raise ValueError("Only one of value_threshold or proportion_threshold should be provided")
 
-        masked_data_std = masked_data.std(axis=dim)
-        zero_idx = np.where(masked_data_std == 0)
-        n_bad_voxels = len(zero_idx[0])
-        if n_bad_voxels > 0:
-            raise ValueError(
-                f"{n_bad_voxels} voxels in masked data have zero variance. " "Mask is too liberal."
-            )
+    n_components = maps.shape[1]
+    if proportion_threshold is not None:
+        if proportion_threshold > 100 or proportion_threshold < 0:
+            raise ValueError("proportion_threshold must be between 0 and 100")
+
+        if np.lib.NumpyVersion(np.__version__) >= "1.22.0":
+            kwargs = {"method": "higher"}
+        else:
+            kwargs = {"interpolation": "higher"}
+
+        value_threshold = np.percentile(
+            np.abs(maps),
+            proportion_threshold,
+            axis=0,
+            **kwargs,
+        )
+    else:
+        value_threshold = np.full(n_components, value_threshold)
+    return value_threshold

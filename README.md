@@ -128,7 +128,7 @@ We ask that all contributors to ``tedana`` across all project-related spaces (in
 
 ## Contributors
 
-Thanks goes to these wonderful people ([emoji key](https://allcontributors.org/docs/en/emoji-key)):
+Thanks goes to these wonderful people ([emoji key](https://allcontributors.org/en/reference/emoji-key/)):
 
 <!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
 <!-- prettier-ignore-start -->
@@ -175,6 +175,18 @@ Thanks goes to these wonderful people ([emoji key](https://allcontributors.org/d
       <td align="center" valign="top" width="20%"><a href="https://github.com/effigies"><img src="https://avatars.githubusercontent.com/u/83442?v=4?s=100" width="100px;" alt="Chris Markiewicz"/><br /><sub><b>Chris Markiewicz</b></sub></a><br /><a href="https://github.com/ME-ICA/tedana/commits?author=effigies" title="Code">💻</a></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/goodalse2019"><img src="https://avatars.githubusercontent.com/u/60117796?v=4?s=100" width="100px;" alt="Sarah Goodale"/><br /><sub><b>Sarah Goodale</b></sub></a><br /><a href="https://github.com/ME-ICA/tedana/commits?author=goodalse2019" title="Documentation">📖</a> <a href="#ideas-goodalse2019" title="Ideas, Planning, & Feedback">🤔</a> <a href="#question-goodalse2019" title="Answering Questions">💬</a></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/martinezeguiluz"><img src="https://avatars.githubusercontent.com/u/129765987?v=4?s=100" width="100px;" alt="Maitane Martinez Eguiluz"/><br /><sub><b>Maitane Martinez Eguiluz</b></sub></a><br /><a href="https://github.com/ME-ICA/tedana/commits?author=martinezeguiluz" title="Code">💻</a></td>
+      <td align="center" valign="top" width="20%"><a href="https://github.com/martaarbizu"><img src="https://avatars.githubusercontent.com/u/127724722?v=4?s=100" width="100px;" alt="Marta Arbizu Gómez"/><br /><sub><b>Marta Arbizu Gómez</b></sub></a><br /><a href="https://github.com/ME-ICA/tedana/commits?author=martaarbizu" title="Code">💻</a></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="20%"><a href="https://github.com/mvdoc"><img src="https://avatars.githubusercontent.com/u/6150554?v=4?s=100" width="100px;" alt="Matteo Visconti di Oleggio Castello"/><br /><sub><b>Matteo Visconti di Oleggio Castello</b></sub></a><br /><a href="https://github.com/ME-ICA/tedana/commits?author=mvdoc" title="Code">💻</a> <a href="https://github.com/ME-ICA/tedana/issues?q=author%3Amvdoc" title="Bug reports">🐛</a> <a href="https://github.com/ME-ICA/tedana/commits?author=mvdoc" title="Documentation">📖</a></td>
+      <td align="center" valign="top" width="20%"><a href="http://www.mrtrix.org"><img src="https://avatars.githubusercontent.com/u/5637955?v=4?s=100" width="100px;" alt="Robert Smith"/><br /><sub><b>Robert Smith</b></sub></a><br /><a href="https://github.com/ME-ICA/tedana/commits?author=Lestropie" title="Code">💻</a> <a href="#design-Lestropie" title="Design">🎨</a> <a href="#ideas-Lestropie" title="Ideas, Planning, & Feedback">🤔</a> <a href="https://github.com/ME-ICA/tedana/pulls?q=is%3Apr+reviewed-by%3ALestropie" title="Reviewed Pull Requests">👀</a></td>
+      <td align="center" valign="top" width="20%"><a href="https://github.com/BahmanTahayori"><img src="https://avatars.githubusercontent.com/u/19523962?v=4?s=100" width="100px;" alt="Bahman "/><br /><sub><b>Bahman </b></sub></a><br /><a href="https://github.com/ME-ICA/tedana/commits?author=BahmanTahayori" title="Code">💻</a> <a href="#design-BahmanTahayori" title="Design">🎨</a> <a href="#ideas-BahmanTahayori" title="Ideas, Planning, & Feedback">🤔</a></td>
+      <td align="center" valign="top" width="20%"><a href="https://katielamar.github.io/"><img src="https://avatars.githubusercontent.com/u/65981856?v=4?s=100" width="100px;" alt="Katie Lamar"/><br /><sub><b>Katie Lamar</b></sub></a><br /><a href="https://github.com/ME-ICA/tedana/commits?author=katielamar" title="Code">💻</a> <a href="#design-katielamar" title="Design">🎨</a> <a href="#ideas-katielamar" title="Ideas, Planning, & Feedback">🤔</a></td>
+      <td align="center" valign="top" width="20%"><a href="https://marlyr.github.io/"><img src="https://avatars.githubusercontent.com/u/75410817?v=4?s=100" width="100px;" alt="Marly Rubin"/><br /><sub><b>Marly Rubin</b></sub></a><br /><a href="https://github.com/ME-ICA/tedana/commits?author=marlyr" title="Code">💻</a></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="20%"><a href="https://github.com/mauspad"><img src="https://avatars.githubusercontent.com/u/84593296?v=4?s=100" width="100px;" alt="Xue"/><br /><sub><b>Xue</b></sub></a><br /><a href="https://github.com/ME-ICA/tedana/commits?author=mauspad" title="Code">💻</a></td>
+      <td align="center" valign="top" width="20%"><a href="https://github.com/cmahlen"><img src="https://avatars.githubusercontent.com/u/45951108?v=4?s=100" width="100px;" alt="cmahlen"/><br /><sub><b>cmahlen</b></sub></a><br /><a href="https://github.com/ME-ICA/tedana/commits?author=cmahlen" title="Code">💻</a></td>
     </tr>
   </tbody>
 </table>

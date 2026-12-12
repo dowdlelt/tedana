@@ -40,7 +40,7 @@ Key: Filename                                                                Con
 "data description json": dataset_description.json                            Top-level metadata for the workflow.
 tedana_report.html                                                           The interactive HTML report.
 "combined img": desc-optcom_bold.nii.gz                                      Optimally combined time series.
-"denoised ts img": desc-optcomDenoised_bold.nii.gz                           Denoised optimally combined time series. Recommended
+"denoised ts img": desc-denoised_bold.nii.gz                                 Denoised optimally combined time series. Recommended
                                                                              dataset for analysis.
 "adaptive mask img": desc-adaptiveGoodSignal_mask.nii.gz                     Integer-valued mask used in the workflow, where
                                                                              each voxel's value corresponds to the number of good
@@ -58,10 +58,31 @@ tedana_report.html                                                           The
 "s0 img": S0map.nii.gz                                                       Full S0 3D map. If a voxel has at least 1 good
                                                                              echo then the first two echoes will be used to estimate
                                                                              a value
+"decay metrics json": desc-decay_metrics.json                                Precomputed decay-fit QC summary read by the report's
+                                                                             QC summary card: mean/median T2*, S0, and fit RMSE;
+                                                                             base-mask and fit-mask voxel counts; a good-echo voxel
+                                                                             histogram; and, when curve-fitting is used, first-pass
+                                                                             and post-interpolation fit-failure counts. Only written
+                                                                             when fitmode is "all".
+"censoring tsv": desc-censoring_timeseries.tsv                               Per-volume censoring table, with one row per volume
+                                                                             after dummy scan removal. Columns are
+                                                                             ``volume_index`` (0-based, after dummy scans),
+                                                                             ``original_volume_index`` (0-based, input data),
+                                                                             ``time`` (seconds), and ``sample_mask`` (1 = retained,
+                                                                             0 = censored). Only written when ``--exclude``
+                                                                             censors at least one volume. Censored volumes stay in
+                                                                             the output time series, but must still be excluded
+                                                                             from downstream analyses. See :ref:`censoring volumes`.
+"censoring json": desc-censoring_timeseries.json                             Column descriptions and a censoring summary (number
+                                                                             and fraction of censored volumes, longest run of
+                                                                             censored volumes) for the censoring table. For tedana,
+                                                                             also how the ICA mixing matrix was filled in at
+                                                                             censored volumes, with conditioning diagnostics.
 "PCA mixing tsv": desc-PCA_mixing.tsv                                        Mixing matrix (component time series) from PCA
                                                                              decomposition in a tab-delimited file. Each column is
                                                                              a different component, and the column name is the
-                                                                             component number.
+                                                                             component number. With censoring, censored volumes
+                                                                             are ``n/a``.
 "PCA decomposition json": desc-PCA_decomposition.json                        Metadata for the PCA decomposition.
 "z-scored PCA components img": desc-PCA_stat-z_components.nii.gz             Component weight maps from PCA decomposition.
                                                                              Each map corresponds to the same component index in
@@ -78,11 +99,12 @@ tedana_report.html                                                           The
                                                                              components and variance explained for multiple options
                                                                              Figures for the cost functions and variance explained
                                                                              are also in
-                                                                             ``./figures//pca_[criteria|variance_explained.png]``
+                                                                             ``./figures//pca_[criteria|variance_explained.svg]``
 "ICA mixing tsv": desc-ICA_mixing.tsv                                        Mixing matrix (component time series) from ICA
                                                                              decomposition in a tab-delimited file. Each column is
                                                                              a different component, and the column name is the
-                                                                             component number.
+                                                                             component number. With censoring, censored volumes
+                                                                             hold projected estimates, not fitted ICA values.
 "ICA components img": desc-ICA_components.nii.gz                             Full ICA coefficient feature set.
 "z-scored ICA components img": desc-ICA_stat-z_components.nii.gz             Z-statistic component weight maps from ICA
                                                                              decomposition.
@@ -99,6 +121,11 @@ tedana_report.html                                                           The
 "ICA cross component metrics json": desc-ICACrossComponent_metrics.json      Metric names and values that are each a single number
                                                                              calculated across components. For example, kappa and
                                                                              rho elbows.
+                                                                             Also includes aggregate variance measures used by the
+                                                                             QC summary card: accepted_variance and rejected_variance
+                                                                             (relative to the variance modeled by the ICA
+                                                                             decomposition), unmodeled_variance (relative to the
+                                                                             raw optimally-combined data), and retained_variance.
 "ICA decision tree json": desc-ICA_decision_tree                             A copy of the inputted decision tree specification with
                                                                              an added "output" field for each node. The output field
                                                                              contains information about what happened during
@@ -107,6 +134,22 @@ tedana_report.html                                                           The
                                                                              status of each component after each node was run.
                                                                              Columns are only added for runs where component
                                                                              statuses can change.
+"PCA varexp img": desc-PCA_stat-varexp_statmap.nii.gz                        Percent of each voxel's variance in the optimally
+                                                                             combined data explained by the PCA components
+                                                                             retained for ICA. Not written when a mixing matrix
+                                                                             is provided.
+"ICA varexp img": desc-ICA_stat-varexp_statmap.nii.gz                        Percent of each voxel's variance in the optimally
+                                                                             combined data explained by all ICA components.
+"ICA accepted varexp img": desc-ICAAccepted_stat-varexp_statmap.nii.gz       Variance of the accepted components' contribution to
+                                                                             each voxel, as a percent of the voxel's total
+                                                                             variance. Betas come from the full ICA model.
+"ICA rejected varexp img": desc-ICARejected_stat-varexp_statmap.nii.gz       Variance of the rejected components' contribution to
+                                                                             each voxel, as a percent of the voxel's total
+                                                                             variance. Betas come from the full ICA model.
+                                                                             Because components are not orthogonal, the accepted,
+                                                                             rejected, and unmodeled maps need not sum to 100.
+"ICA unmodeled varexp img": desc-ICAUnmodeled_stat-varexp_statmap.nii.gz     Percent of each voxel's variance not explained by the
+                                                                             ICA components (100 minus the ICA varexp map).
 "ICA accepted components img": desc-ICAAccepted_components.nii.gz            High-kappa ICA coefficient feature set
 "z-scored ICA accepted components img": desc-ICAAcceptedZ_components.nii.gz  Z-normalized spatial component maps
 report.txt                                                                   A summary report for the workflow with relevant
@@ -115,13 +158,17 @@ report.txt                                                                   A s
 "high kappa ts img": desc-optcomAccepted_bold.nii.gz                         High-kappa time series. This dataset does not
                                                                              include thermal noise or low variance components.
                                                                              Not the recommended dataset for analysis.
+"confounds tsv": desc-confounds_timeseries.tsv                               Summary time series measures, including RMSE measures
+                                                                             of T2*/S0 model fit. With censoring, also one
+                                                                             ``censored_volume_XX`` column per censored volume,
+                                                                             which is 1 at that volume and 0 elsewhere.
 references.bib                                                               The BibTeX entries for references cited in
                                                                              report.txt.
 
 ===========================================================================  =====================================================
 
 If ``verbose`` is set to True
-------------------------------
+-----------------------------
 
 =============================================================================================  =====================================================
 Key: Filename                                                                                  Content
@@ -150,6 +197,17 @@ Key: Filename                                                                   
 "denoised ts split img": echo-[echo]_desc-Denoised_bold.nii.gz                                 Denoised time series for echo number ``echo``
 =============================================================================================  =====================================================
 
+If ``fittype`` is "curvefit"
+----------------------------
+
+===========================================================================  =====================================================
+Key: Filename                                                                Content
+===========================================================================  =====================================================
+"t2star variance img": stat-variance_desc-t2star_statmap.nii.gz              Variance of the T2* estimates.
+"s0 variance img": stat-variance_desc-s0_statmap.nii.gz                      Variance of the S0 estimates.
+"t2star-s0 covariance img": stat-covariance_desc-t2star+s0_statmap.nii.gz    Covariance of the T2* and S0 estimates.
+===========================================================================  =====================================================
+
 If ``tedort`` is True
 ---------------------
 
@@ -167,8 +225,8 @@ If ``gscontrol`` includes 'gsr'
 Key: Filename                                                      Content
 =================================================================  =====================================================
 "gs img": desc-globalSignal_map.nii.gz                             Spatial global signal
-"global signal time series tsv": desc-globalSignal_timeseries.tsv  Time series of global signal from optimally combined
-                                                                   data.
+"confounds tsv": desc-confounds_timeseries.tsv                     Time series of global signal from optimally combined
+                                                                   data will be added to this file.
 "has gs combined img": desc-optcomWithGlobalSignal_bold.nii.gz     Optimally combined time series with global signal
                                                                    retained.
 "removed gs combined img": desc-optcomNoGlobalSignal_bold.nii.gz   Optimally combined time series with global signal
@@ -258,23 +316,24 @@ component and **rejected** components are be removed through denoising.
 ``classification_tags`` provide more information on why
 components received a specific classification.
 Each component can receive more than one tag.
-The following tags are included depending if ``--tree`` is "minimal", "kundu",
-or if ``ica_reclassify`` is run.
+The following tags are included depending if ``--tree`` is "minimal", "meica",
+"tedana_orig" or if ``ica_reclassify`` is run. The same tags are included
+for "meica" and "tedana_orig"
 
 ===================== ================  ========================================
 Tag                   Included in Tree  Explanation
 ===================== ================  ========================================
-Likely BOLD           minimal,kundu     Accepted because likely to include some
+Likely BOLD           minimal,meica     Accepted because likely to include some
                                         BOLD signal
-Unlikely BOLD         minimal,kundu     Rejected because likely to include a
+Unlikely BOLD         minimal,meica     Rejected because likely to include a
                                         lot of non-BOLD signal
-Low variance          minimal,kundu     Accepted because too low variance to
+Low variance          minimal,meica     Accepted because too low variance to
                                         lose a degree-of-freedom by rejecting
-Less likely BOLD      kundu             Rejected based on some edge criteria
+Less likely BOLD      meica             Rejected based on some edge criteria
                                         based on relative rankings of components
-Accept borderline     kundu             Accepted based on some edge criteria
+Accept borderline     meica             Accepted based on some edge criteria
                                         based on relative rankings of components
-No provisional accept kundu             Accepted because because kundu tree did
+No provisional accept meica             Accepted because because meica tree did
                                         not find any components to consider
                                         accepting so the conservative "failure"
                                         case is accept everything rather than
@@ -310,7 +369,7 @@ ICA Components Report
 
 The reporting page for the tedana decomposition presents a series
 of interactive plots designed to help you evaluate the quality of your
-analyses. This page describes the plots forming the reports and well as
+analyses. This page describes the plots forming the reports as well as
 information on how to take advantage of the interactive functionalities.
 You can also play around with `our demo`_.
 
@@ -320,12 +379,37 @@ You can also play around with `our demo`_.
 Report Structure
 ----------------
 
-The image below shows a representative report. The left is a summary view
+The report is split into tabs, and only one tab is shown at a time. Select a tab
+to switch between them, or move between them with the left and right arrow keys.
+
+- **Info**: the command that was run, the system and library versions it was run
+  with, a description of the workflow, and the references it cites.
+- **PCA**: the maPCA criteria (AIC/KIC/MDL) curves and the variance-explained
+  curve used to estimate dimensionality. Only shown when a maPCA method
+  (``--tedpca mdl``, ``aic``, or ``kic``) was used.
+- **ICA**: the interactive component plots described below, the robust ICA
+  clustering plot when ``--ica_method robustica`` was used, and the external
+  regressor correlations when external regressors were provided.
+- **Tree**: the component selection decision tree and the classification of every
+  component at each node of that tree.
+- **Carpet**: the carpet plots, and the global signal removal plots when
+  ``--gscontrol`` was used.
+- **Decay**: organized into three sections — *Masking* (the adaptive mask),
+  *Parameter estimates* (the T2* and S0 maps and histograms), and *Curve-fit
+  quality* (the RMSE map and time series, the T2*/S0 estimate variance and
+  covariance maps).
+
+The Decay and Tree tabs are only shown when a workflow produces their contents.
+For example, ``ica_reclassify`` does not re-estimate T2* and S0, so a report
+written to a new output directory by that workflow has no Decay tab.
+
+The image below shows a representative report in the ICA tab. The left is a summary view
 which contains information on all components and the right presents additional
 information for an individual component. One can hover over any pie chart wedge
 or data point in the summary view to see additional information about a
 component. Clicking on a component will select the component and the additional
 information will appear to the right.
+The left and right arrow keys cycle through compononents in the order they appear on the pie chart.
 
 .. image:: /_static/rep01_overallview.png
   :align: center
@@ -350,8 +434,13 @@ selection results. It includes four different plots.
   thresholds (black dashed lines) along with other criteria. Most accepted
   components should be greater than the kappa elbow and less than the rho elbow.
   Accepted or rejected components that don't cross those thresholds might be
-  worth additional inspection. Hovering over a component also shows a `Tag`
-  that explains why a component received its classification.
+  worth additional inspection.
+  Hovering over a component shows the component number, the variance explained, and the kappa and rho values.
+  The hover text also shows a `Tag` that explains why a component received its classification.
+  For accepted components, the hover text includes `Var. Expl. by Rej.`.
+  This is a fit of the rejected time series components to the accepted component
+  and is a measure of how much common variance is shared with rejected time series.
+
 
 .. image:: /_static/rep01_kapparhoScatter.png
   :align: center
@@ -377,12 +466,15 @@ selection results. It includes four different plots.
   :height: 400px
 
 * **Variance Explained Plot:** This pie plot provides a summary of how much variance is explained
-  by each individual component, as well as the total variance explained by each of the two
-  classification categories (i.e., accepted, rejected). In this plot, each component is
-  represented as a wedge, whose size is directly related to the amount of variance explained. The
-  color of the wedge inform us about the classification status of the component. For this view,
-  components are sorted by classification first, and inside each classification group by variance
-  explained.
+  by each individual component.
+  In this plot, each component is represented as a wedge,
+  whose size is directly related to the amount of variance explained.
+  The color of the wedge is the classification status of the component.
+  For this view, components are sorted by classification first,
+  and inside each classification group by variance explained.
+  The center of the plot shows the total number of components,
+  the number of components that are accepted or rejected,
+  and the relative variance explained by all the accepted or rejected components.
 
 .. image:: /_static/rep01_varexpPie.png
   :align: center
@@ -405,14 +497,20 @@ component (selected in the summary view, see below). It includes three different
   very high magnitude volumes, that is a sign non-steady state volumes were not removed
   before running ``tedana``. Keeping these volumes might results in a suboptimal ICA
   results. ``tedana`` should be run without any initial non-steady state volumes.
+  The title of this plot shows the component number, the classification status, the rationale tags,
+  the variance explained by the component, and the kappa and rho values.
+
+
 
 .. image:: /_static/rep01_tsPlot.png
   :align: center
   :height: 150px
 
-* **Component beta map:** This plot shows the map of the beta coefficients associated with
-  a given component (selected in the summary view). The colorbar represents the amplitude
-  of the beta coefficients. The same weights could be flipped postive/negative so relative
+* **Component beta map:** This plot shows the map of the relative beta coefficients associated with
+  a given component (selected in the summary view).
+  If one wants to look at these maps in more detail, they can be found in the
+  ``z-scored ICA components img`` file (see :ref:`output-filename-descriptions`).
+  The same weights could be flipped postive/negative so relative
   values are more relevant that what is very positive vs negative.
   Plausibly BOLD-weighted components should have larger hotspots in area that follow
   cortical or cerebellar brain structure. Hotspots in ventricles, on the edges of the
@@ -452,35 +550,36 @@ figures.
 
 The table below includes information about all available interactions
 
-.. |Reset| image:: /_static/rep01_tool_reset.png
+.. |Pan| image:: /_static/rep01_tool_pan.png
   :height: 25px
 
 .. |WZoom| image:: /_static/rep01_tool_wheelzoom.png
   :height: 25px
 
-.. |BZoom| image:: /_static/rep01_tool_areazoom.png
-  :height: 25px
-
-.. |CHair| image:: /_static/rep01_tool_crosshair.png
-  :height: 25px
-
-.. |Pan| image:: /_static/rep01_tool_pan.png
-  :height: 25px
-
-.. |Hover| image:: /_static/rep01_tool_hover.png
-  :height: 25px
-
-.. |Sel| image:: /_static/rep01_tool_select.png
+.. |Tap| image:: /_static/rep01_tool_tap.png
   :height: 25px
 
 .. |Save| image:: /_static/rep01_tool_save.png
   :height: 25px
 
+.. |Reset| image:: /_static/rep01_tool_reset.png
+  :height: 25px
+
+.. |Hover| image:: /_static/rep01_tool_hover.png
+  :height: 25px
+
+.. |CHair| image:: /_static/rep01_tool_crosshair.png
+  :height: 25px
+
+.. |BZoom| image:: /_static/rep01_tool_areazoom.png
+  :height: 25px
+
+
 ============  =======  =======================================================
 Interaction   Icon     Description
 ============  =======  =======================================================
-Reset         |Reset|  Resets the data bounds of the plot to their values when
-                       the plot was initially created.
+Pan           |Pan|    Allows the user to pan a plot by left-dragging a mouse
+                       across the plot region.
 
 Wheel Zoom    |WZoom|  Zoom the plot in and out, centered on the current
                        mouse location.
@@ -488,21 +587,21 @@ Wheel Zoom    |WZoom|  Zoom the plot in and out, centered on the current
 Box Zoom      |BZoom|  Define a rectangular region of a plot to zoom to by
                        dragging the mouse over the plot region.
 
-Crosshair     |CHair|  Draws a crosshair annotation over the plot, centered on
-                       the current mouse position
+Tap           |Tap|    Select a component by clicking a dot or wedge.
+                       Once a component is selected, the plots
+                       forming the individual component view update to show
+                       component specific information.
 
-Pan           |Pan|    Allows the user to pan a plot by left-dragging a mouse
-                       across the plot region.
+Save          |Save|   Saves an image reproduction of the plot in PNG format.
+
+Reset         |Reset|  Resets the data bounds of the plot to their values when
+                       the plot was initially created.
 
 Hover         |Hover|  If active, the plot displays informational tooltips
                        whenever the cursor is directly over a plot element.
 
-Selection     |Sel|    Allows user to select components by tapping on the dot
-                       or wedge that represents them. Once a component is
-                       selected, the plots forming the individual component
-                       view update to show component specific information.
-
-Save          |Save|   Saves an image reproduction of the plot in PNG format.
+Crosshair     |CHair|  Draws a crosshair annotation over the plot, centered on
+                       the current mouse position
 ============  =======  =======================================================
 
 .. note::
@@ -510,12 +609,63 @@ Save          |Save|   Saves an image reproduction of the plot in PNG format.
   the toolbar of a given plot. Active interactions show an horizontal blue line underneath their
   icon, while inactive ones lack the line.
 
+****************************
+RobustICA Component Clusters
+****************************
+
+This plot will appear when the ``--ica_method robustica`` option is used.
+RobustICA runs multiple iterations of ICA and identifies stable components
+across iterations. This plot uses t-SNE to plot the components in 2D.
+Each marker is a component from one iteration.
+Components that are in stable clusters are black dots
+and the dashed blue line surrounds the cluster.
+Hover text shows the cluster number for each dot.
+Components that are not in stable clusters are red x's.
+This figure is a work-in-progress in attempting to find ways to evaluate
+robustICA results.
+In general, tight clusters of black dots are better.
+When evaluating results, a run with more diffuse clusters than others
+with the same acquisition parameters,
+but it's unclear what variations are genuinely problemmatic.
+The red x's sometimes appear in clusters that are below the threshold
+for being a cluster, but it's unclear how to decide if clusters were missed.
+If a cluster has some black dots that are far from others in the cluster,
+that might be an effect of the t-SNE dimensionality reduction.
+The goal of future work will be to improve visualizations
+and quantification of clusters.
+
+.. image:: /_static/rep01_ica_tsne_plot.png
+  :align: center
+  :height: 400px
+
+*************
+Decision Tree
+*************
+
+The Tree tab summarizes how the component selection decision tree classified the
+components, using two tables.
+
+The first table lists every node of the decision tree in the order it was applied.
+For each node it shows the function that was run, a short label describing what the
+node did, and the number of components that did and did not meet the node's condition.
+The last two counts are only reported for nodes that make a decision, so they are
+blank for setup nodes. This table is a flat view of the same information stored in
+``desc-ICA_decision_tree.json``, and is a quick way to see which criteria drove the
+classification and how many components each one affected.
+
+The second table shows the classification of every component after each node of the
+tree, with one row per component and one column per node. Reading across a row shows
+how a component's label evolved, for example from ``unclassified`` to ``rejected``,
+as the tree was applied. It is the same information stored in
+``desc-ICA_status_table.tsv``, and is useful for understanding why a specific
+component ended up accepted or rejected. The table can be scrolled horizontally when
+a run has many nodes.
 
 ************
 Carpet plots
 ************
 
-In additional to the elements described above, ``tedana``'s interactive reports include carpet plots for the main outputs of the workflow:
+The Carpet tab of ``tedana``'s interactive reports includes carpet plots for the main outputs of the workflow:
 the optimally combined data, the denoised data, the high-Kappa (accepted) data, and the low-Kappa (rejected) data. Each row is a voxel
 and the grayscale is the relative signal changes across time. After denoising, voxels that look very different from others across time
 or time points that are uniformly high or low across voxels are concerning. These carpet plots can be help as a quick quality check for
@@ -525,6 +675,391 @@ should not overly focus on carpet plots and should examine these results in cont
 .. image:: /_static/carpet_overview.png
   :align: center
   :height: 400px
+
+
+**************************
+Adaptive Mask Summary Plot
+**************************
+
+The Decay tab opens with a summary plot of the adaptive mask.
+
+This figure overlays contours reflecting the boundaries of the following masks onto the mean optimally combined data:
+
+- **Initial mask only**: The initla mask, either provided by the user or generated automatically using ``compute_epi_mask``.
+- **Optimal combination**: The mask used for optimal combination and denoising.
+  This corresponds to values greater than or equal to 1 (at least 1 good echo) in the adaptive mask.
+- **Classification**: The mask used for the decomposition and component classification steps.
+  This corresponds to values greather than or equal to 3 (at least 3 good echoes) in the adaptive mask.
+  Both the denoised and optimally combined outputs will include all voxels in the "optimal combination" mask,
+  but only voxels in the "classification" mask will be included in the ICA decomposition and component classification steps.
+
+.. image:: /_static/adaptive_mask.png
+  :align: center
+  :height: 400px
+
+
+************************
+T2* and S0 Summary Plots
+************************
+
+Below the adaptive mask plot, in the same Decay tab, are summary plots for the T2* and S0 maps.
+Each map has two figures: a spatial map of the values and a histogram of the voxelwise values.
+The T2* map should look similar to T2 maps and be brightest in the ventricles and darkest in areas of largest susceptibility.
+The S0 map should roughly follow the signal-to-noise ratio and will be brightest near the surface near RF coils.
+
+It is important to note that the histogram is limited from 0 to the 98th percentile of the data to improve readability.
+
+.. image:: /_static/t2star_plots.png
+  :align: center
+  :height: 400px
+
+.. image:: /_static/s0_plots.png
+  :align: center
+  :height: 400px
+
+*********************
+Decay Model Fit Plots
+*********************
+
+Below the T2* and S0 summary plots, in the same Decay tab, are the decay model fit plots.
+These plots show residual mean squared error (RMSE) values for the
+monoexponential decay model, based on the T2* and S0 maps.
+
+The first plot is the mean RMSE brain plot, which shows the mean RMSE over time for each voxel in the brain.
+This plot is limited from the 2nd percentile to the 98th percentile.
+
+The second plot is a time series of RMSE values across the brain, over time.
+This plot includes the median RMSE time series,
+along with an error band representing the 25th and 75th percentiles,
+and dotted lines indicating the 2nd and 98th percentile RMSE values.
+
+The fit quality will vary depending on acquisition parameters and will likely be worse near signal drop-out areas.
+For a study with consistent acquisition parameters,
+relatively high RMSE values for runs or timepoints might be a marker of an underlying data quality issue.
+
+.. image:: /_static/rmse_plots.png
+  :align: center
+  :height: 400px
+
+
+***************************
+Global Signal Removal Plots
+***************************
+
+The Carpet tab also shows the global signal removal plots, if ``--gscontrol`` was used.
+These plots show the voxel-wise global signal weights and the global signal time series.
+
+.. image:: /_static/gsr_plots.png
+  :align: center
+  :height: 400px
+
+
+.. _rica-reports:
+
+**********
+PCA Plots
+**********
+
+When the number of components (dimensionality estimation) is done with with the AIC, KIC, or MDL criteria in the PCA step,
+the PCA tab will show one plot for the cost function and one plot for the variance explained by each component.
+For the criteria plots, there should be a local minimum in the cost function that is the estimate of the number of components to retain.
+MDL is the most conservative and will usually have the sharpest and earliest local minimum.
+AIC is the most liberal and will often have a shallower and later local minimum.
+Lines for 90th and 95th percentile of variance explained are included for reference.
+The variance explained plot shows the cumulative variance explained at each code function threshold.
+
+.. image:: /_static/pca_criteria_variance_explained_sub-12_breathing-run-1.png
+  :align: center
+  :height: 300px
+
+These dimensionality estimation methods have two types of failures.
+The following plot shows a very early and sharp local minimum for the MDL threshold.
+An MDL threshold in this case would result in only 19 retained components with 46% of variance explained.
+This is likely too low to appropriately model fMRI data.
+The appropriate amount of variance explained will vary with the number of voxels and volumes,
+acquisition parameters (smaller voxels will mean more thermal noise and less variance explained),
+and structured noise (more head motion means more explainable variance).
+These estimates aren't expected to be identical across a study, but outliers should be examined.
+A very rough rule of thumb is the number of components for whole-brain fMRI should be more than 20% of the number of volumes.
+
+.. image:: /_static/pca_criteria_variance_explained_sub-19_breathing-run-1.png
+  :align: center
+  :height: 300px
+
+The other type of failure is when there is no clear local minimum and the estimate picked a small fluctuation closer to the total number of components.
+This happens most often with the more liberal AIC criterion.
+When this happens, the very high number of components means that the ICA step will be very slow and may not converge.
+If the number of components for whole-brain fMRI is more than 50% of the number of volumes,
+it is worth checking for other problems.
+If the number of fMRI components is more than 70% of the number of volumes,
+the selected dimensionality estimation method probably failed.
+
+.. image:: /_static/pca_criteria_variance_explained_sub-22_breathing-run-2.png
+  :align: center
+  :height: 300px
+
+
+**************************
+Variance Explained Maps
+**************************
+
+The report also shows where in the brain each decomposition explains variance.
+Each map shows, for every voxel, the percent of that voxel's variance in the
+optimally combined data that is explained, on a fixed 0-100% color scale so that
+maps can be compared with one another and across runs.
+
+The PCA tab shows the variance explained by the PCA components that were retained for ICA.
+This map is not produced when a mixing matrix is provided, because PCA is skipped.
+Areas with low values contain signal that was discarded during dimensionality reduction,
+and so cannot be modeled by the ICA.
+
+.. image:: /_static/pca_variance_explained_map.png
+  :align: center
+  :width: 100%
+
+The ICA tab shows four maps, with buttons above them to switch between the maps,
+as for the carpet plots.
+All of the maps are drawn on the same slices, so switching between them shows the same
+parts of the brain.
+
+- **All components**: the variance explained by the full ICA model.
+- **Accepted components**: the variance of the data reconstructed from only the accepted components.
+- **Rejected components**: the variance of the data reconstructed from only the rejected components.
+  This is the variance that is removed during denoising.
+- **Unmodeled variance**: the variance not explained by the ICA model (100% minus the first map).
+  This variance is retained in the denoised data.
+
+The example below shows all four maps for the three-echo test dataset,
+in which most of the variance is explained by rejected components.
+
+.. image:: /_static/ica_variance_explained_maps.png
+  :align: center
+  :width: 100%
+
+The accepted and rejected maps use the betas from the full ICA model.
+Because ICA components are not orthogonal, the accepted, rejected, and unmodeled maps
+do not necessarily sum to 100%.
+Spatially focal patterns in these maps can help to identify problems.
+For example, a large amount of rejected variance in one region may reflect motion
+or another artifact concentrated there,
+while widespread unmodeled variance may suggest that too few components were retained.
+The maps are also written out as ``desc-[PCA|ICA|ICAAccepted|ICARejected|ICAUnmodeled]_stat-varexp_statmap.nii.gz``,
+so that they can be compared across runs and participants.
+With censoring (``--exclude``), the maps are calculated from the retained volumes only.
+
+.. _pca-plots:
+
+**************************
+Rica Interactive Reports
+**************************
+
+In addition to the standard HTML report, ``tedana`` generates a launcher script for
+`Rica <https://github.com/ME-ICA/rica>`_, an interactive web-based visualization
+tool for exploring ICA components. Rica provides a more detailed and interactive
+way to inspect individual components, including 3D brain visualization using NiiVue.
+
+The Rica Launcher Script
+------------------------
+
+Every ``tedana`` run creates a launcher script ``open_rica_report.py`` in the output
+directory. When you run this script, it will:
+
+1. Check for Rica files (from environment variable, cache, or download)
+2. Download Rica from the `ME-ICA/rica GitHub releases <https://github.com/ME-ICA/rica/releases>`_
+   if not already available (cached locally for future use)
+3. Copy Rica files to ``output/rica/``
+4. Start a local HTTP server
+5. Open Rica in your default web browser
+
+This approach keeps ``tedana`` execution fast (no network calls during analysis)
+while providing easy access to Rica visualization on demand.
+
+Opening Rica
+------------
+
+After running ``tedana``, open the Rica visualization:
+
+.. code-block:: bash
+
+    cd output
+    python open_rica_report.py
+
+Press ``Ctrl+C`` in the terminal to stop the server when you're done.
+
+Rica Output Files
+-----------------
+
+The following files are created in the output directory:
+
+==================================  ===========================================================
+File                                Description
+==================================  ===========================================================
+``open_rica_report.py``             Cross-platform launcher script (created by tedana)
+``rica/index.html``                 Rica web application (created when launcher is run)
+``rica/rica_server.py``             HTTP server script (created when launcher is run)
+==================================  ===========================================================
+
+.. note::
+
+    The ``rica/`` directory is created when you run ``open_rica_report.py``, not
+    during the tedana analysis. This keeps tedana fast and network-independent.
+
+Platform Support
+----------------
+
+Rica reports work on all major platforms:
+
+- **Linux**: Cache stored in ``~/.cache/tedana/rica``
+- **macOS**: Cache stored in ``~/Library/Caches/tedana/rica``
+- **Windows**: Cache stored in ``%LOCALAPPDATA%/tedana/rica``
+
+The launcher script automatically finds an available port if the default (8000) is busy.
+
+.. note::
+
+    Rica requires an internet connection for the initial download when you first run
+    ``open_rica_report.py``. Once cached, Rica can be used offline.
+
+
+Using a Local Rica Bundle (Advanced)
+------------------------------------
+
+For advanced users and developers who need to use a custom Rica build or work offline,
+you can point the launcher script to a local Rica installation using the ``TEDANA_RICA_PATH``
+environment variable.
+
+The path should point to a directory containing the required Rica files:
+
+- ``index.html`` - The Rica web application
+- ``rica_server.py`` - HTTP server with CORS support
+
+**Setting the environment variable:**
+
+.. code-block:: bash
+
+    # Set for current session
+    export TEDANA_RICA_PATH=/path/to/rica/build
+
+    # Then run the launcher script
+    python open_rica_report.py
+
+To make this permanent, add the export line to your shell configuration file
+(e.g., ``~/.bashrc``, ``~/.zshrc``, or ``~/.bash_profile``).
+
+.. note::
+
+    If ``TEDANA_RICA_PATH`` is not set, the launcher script will automatically download
+    Rica from GitHub and cache it locally.
+
+**For Rica developers:**
+
+If you are developing Rica and have a local build, you can point the launcher to your
+build output directory:
+
+.. code-block:: bash
+
+    # Build Rica locally
+    cd ~/GitHub/rica
+    npm run build
+
+    # Set the environment variable to use the local build
+    export TEDANA_RICA_PATH=~/GitHub/rica/build
+
+    # Run the launcher script
+    python open_rica_report.py
+
+
+Troubleshooting Rica
+--------------------
+
+**Rica download fails:**
+
+If Rica fails to download from GitHub when running ``open_rica_report.py``,
+you may see an error like:
+
+.. code-block:: text
+
+    Failed to download Rica: <urlopen error ...>
+
+Possible solutions:
+
+1. **Check your internet connection** - Ensure you can access GitHub.
+
+2. **Use a local Rica bundle** - Download Rica manually and set ``TEDANA_RICA_PATH``:
+
+   .. code-block:: bash
+
+       # Download Rica release manually
+       wget https://github.com/ME-ICA/rica/releases/latest/download/index.html
+       wget https://github.com/ME-ICA/rica/releases/latest/download/rica_server.py
+
+       # Place files in a directory and set the environment variable
+       mkdir ~/rica-bundle
+       mv index.html rica_server.py ~/rica-bundle/
+       export TEDANA_RICA_PATH=~/rica-bundle
+
+       # Run the launcher
+       python open_rica_report.py
+
+3. **Use the standard HTML report** - The standard HTML report in the output
+   directory provides similar functionality without requiring Rica.
+
+**Force re-downloading Rica:**
+
+To force a fresh download of Rica (e.g., to get a newer version):
+
+.. code-block:: bash
+
+    python open_rica_report.py --force-download
+
+**Clearing the Rica cache:**
+
+If Rica files become corrupted and you want to clear the cache:
+
+.. code-block:: bash
+
+    # Linux
+    rm -rf ~/.cache/tedana/rica
+
+    # macOS
+    rm -rf ~/Library/Caches/tedana/rica
+
+    # Windows (PowerShell)
+    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\tedana\rica"
+
+The next time you run ``open_rica_report.py``, Rica will be re-downloaded.
+
+**Port conflicts:**
+
+When opening Rica, if port 8000 is already in use, the launcher script
+automatically tries the next available port (8001, 8002, etc.). If you see:
+
+.. code-block:: text
+
+    Error: Could not find free port starting from 8000
+
+This means ports 8000-8009 are all in use. You can specify a different starting port:
+
+.. code-block:: bash
+
+    python open_rica_report.py --port 9000
+
+**Browser does not open automatically:**
+
+If the browser doesn't open, you can:
+
+1. Open the URL manually (displayed in the terminal output)
+2. Use the ``--no-open`` flag and open the URL yourself:
+
+   .. code-block:: bash
+
+       python open_rica_report.py --no-open
+       # Then open http://localhost:8000/rica/index.html in your browser
+
+**Browser shows old version of Rica after update:**
+
+See the `Rica troubleshooting guide <https://me-ica.github.io/rica/troubleshooting/#browser-shows-old-version-after-update>`_
+for solutions to browser caching issues.
 
 
 **************************

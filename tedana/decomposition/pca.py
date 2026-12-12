@@ -6,13 +6,14 @@ from numbers import Number
 import numpy as np
 import pandas as pd
 from mapca import MovingAveragePCA
+from nilearn import masking
 from scipy import stats
 from sklearn.decomposition import PCA
 
 from tedana import io, metrics, utils
 from tedana.reporting import pca_results as plot_pca_results
 from tedana.selection import kundu_tedpca
-from tedana.stats import computefeats2
+from tedana.stats import get_coeffs
 
 LGR = logging.getLogger("GENERAL")
 RepLGR = logging.getLogger("REPORT")
@@ -23,12 +24,13 @@ def low_mem_pca(data):
 
     Parameters
     ----------
-    data : (S [*E] x T) array_like
-        Optimally combined (S x T) or full multi-echo (S*E x T) data.
+    data : (Mc [*E] x T) array_like
+        Optimally combined (Mc x T) or full multi-echo (Mc*E x T) data, where `Mc` is
+        samples in classification mask, `E` is echos, and `T` is time
 
     Returns
     -------
-    u : (S [*E] x C) array_like
+    u : (Mc [*E] x C) array_like
         Component weight map for each component.
     s : (C,) array_like
         Variance explained for each component.
@@ -50,27 +52,30 @@ def low_mem_pca(data):
 
 def tedpca(
     data_cat,
-    data_oc,
+    data_optcom,
     mask,
     adaptive_mask,
     io_generator,
     tes,
+    n_independent_echos=None,
     algorithm="aic",
     kdaw=10.0,
     rdaw=1.0,
     low_mem=False,
+    sample_mask=None,
 ):
     r"""Use principal components analysis (PCA) to identify and remove thermal noise from data.
 
     Parameters
     ----------
-    data_cat : (S x E x T) array_like
-        Input functional data
-    data_oc : (S x T) array_like
-        Optimally combined time series data
-    mask : (S,) array_like
-        Boolean mask array
-    adaptive_mask : (S,) array_like
+    data_cat : (Mb x E x T) array_like
+        Input functional data. With censoring, the retained volumes only.
+    data_optcom : (Mb x T) array_like
+        Optimally combined time series data. With censoring, the retained volumes only.
+    mask : (Mb,) array_like
+        Boolean mask array. This is more restrictive than the base mask (M), so
+        additional masking and unmasking will take place within the function.
+    adaptive_mask : (Mb,) array_like
         Array where each value indicates the number of echoes with good signal
         for that voxel. This mask may be thresholded; for example, with values
         less than 3 set to 0.
@@ -78,14 +83,18 @@ def tedpca(
     io_generator : :obj:`tedana.io.OutputGenerator`
         The output generation object for this workflow
     tes : :obj:`list`
-        List of echo times associated with `data_cat`, in milliseconds
+        List of echo times associated with `data_cat`, in seconds
+    n_independent_echos : :obj:`int`, optional
+        Number of independent echoes to use in goodness of fit metrics (fstat).
+        Primarily used for EPTI acquisitions.
+        If None, number of echoes will be used. Default is None.
     algorithm : {'kundu', 'kundu-stabilize', 'mdl', 'aic', 'kic', float}, optional
         Method with which to select components in TEDPCA. PCA
         decomposition with the mdl, kic and aic options are based on a Moving Average
         (stationary Gaussian) process and are ordered from most to least aggressive
         (see :footcite:p:`li2007estimating`).
         If a float is provided, then it is assumed to represent percentage of variance
-        explained (0-1) to retain from PCA.
+        explained (0.0-1.0) to retain from PCA.
         If an int is provided, then it is assumed to be the number of components
         to select
         Default is 'aic'.
@@ -99,11 +108,20 @@ def tedpca(
         Whether to use incremental PCA (for low-memory systems) or not.
         This is only compatible with the "kundu" or "kundu-stabilize" algorithms.
         Default: False
+    sample_mask : (T_full,) array_like of bool or None, optional
+        Temporal censoring mask (True = retained) over the full post-dummy time series.
+        If given, ``data_cat`` and ``data_optcom`` must contain only the retained volumes;
+        the PCA mixing matrix is written out with one row per volume, with ``n/a`` at
+        censored volumes. Every algorithm is fit on the retained volumes only; for
+        "mdl", "aic", and "kic", the moving-average model describes spatial
+        autocorrelation, and time points enter only as dimensions, so dropping censored
+        volumes simply reduces that dimension. Default is None.
 
     Returns
     -------
-    kept_data : (S x T) :obj:`numpy.ndarray`
-        Dimensionally reduced optimally combined functional data
+    kept_data : (Mc x T) :obj:`numpy.ndarray`
+        Dimensionally reduced optimally combined functional data,
+        where `Mc` is samples in classification mask, `T` is time.
     n_components : :obj:`int`
         Number of components retained from PCA decomposition
 
@@ -143,9 +161,9 @@ def tedpca(
 
             - Nonsignificant :math:`{\kappa}` and :math:`{\rho}`.
             - Nonsignificant variance explained.
+
     Generated Files
     ---------------
-
     ===========================    =============================================
     Default Filename               Content
     ===========================    =============================================
@@ -203,14 +221,24 @@ def tedpca(
     LGR.info(
         f"Computing PCA of optimally combined multi-echo data with selection criteria: {algorithm}"
     )
-    data = data_oc[mask, :]
+    data = data_optcom[mask, :]
 
-    data_z = ((data.T - data.T.mean(axis=0)) / data.T.std(axis=0)).T  # var normalize ts
-    data_z = (data_z - data_z.mean()) / data_z.std()  # var normalize everything
+    # Do not z-score the data if using MAPCA
+    if algorithm not in ["mdl", "aic", "kic"]:
+        data = stats.zscore(data, axis=-1)  # z-score over time
+
+    if sample_mask is not None:
+        sample_mask = np.asarray(sample_mask, dtype=bool)
+        if sample_mask.sum() != n_vols:
+            raise ValueError(
+                f"The sample mask retains {sample_mask.sum()} volumes, but the data have "
+                f"{n_vols}. Pass retained volumes only."
+            )
 
     if algorithm in ["mdl", "aic", "kic"]:
-        data_img = io.new_nii_like(io_generator.reference_img, utils.unmask(data, mask))
-        mask_img = io.new_nii_like(io_generator.reference_img, mask.astype(int))
+        # Use un-normalized data for maPCA to match GIFT results
+        data_img = masking.unmask(utils.unmask(data, mask).T, io_generator.mask)
+        mask_img = masking.unmask(mask, io_generator.mask)
         ma_pca = MovingAveragePCA(criterion=algorithm, normalize=True)
         _ = ma_pca.fit_transform(data_img, mask_img)
 
@@ -248,8 +276,11 @@ def tedpca(
 
         LGR.info("Explained variance based on different criteria:")
         LGR.info(
-            f"AIC: {aic_varexp}% | KIC: {kic_varexp}% | MDL: {mdl_varexp}% | "
-            f"90% varexp: {varex_90_varexp}% | 95% varexp: {varex_95_varexp}%"
+            f"AIC: {np.round(100 * aic_varexp, 2)}% | "
+            f"KIC: {np.round(100 * kic_varexp, 2)}% | "
+            f"MDL: {np.round(100 * mdl_varexp, 2)}% | "
+            f"90% varexp: {np.round(100 * varex_90_varexp, 2)}% | "
+            f"95% varexp: {np.round(100 * varex_95_varexp, 2)}%"
         )
 
         pca_optimization_curves = np.array([aic["value"], kic["value"], mdl["value"]])
@@ -315,23 +346,23 @@ def tedpca(
 
     elif isinstance(algorithm, Number):
         ppca = PCA(copy=False, n_components=algorithm, svd_solver="full")
-        ppca.fit(data_z)
+        ppca.fit(data)
         comp_ts = ppca.components_.T
         varex = ppca.explained_variance_
-        voxel_comp_weights = np.dot(np.dot(data_z, comp_ts), np.diag(1.0 / varex))
+        voxel_comp_weights = np.dot(np.dot(data, comp_ts), np.diag(1.0 / varex))
         varex_norm = ppca.explained_variance_ratio_
     elif low_mem:
-        voxel_comp_weights, varex, varex_norm, comp_ts = low_mem_pca(data_z)
+        voxel_comp_weights, varex, varex_norm, comp_ts = low_mem_pca(data)
     else:
         # If algorithm is kundu or kundu-stablize component metrics
         # are calculated without dimensionality estimation and
         # reduction and then kundu identifies components that are
         # to be accepted or rejected
         ppca = PCA(copy=False, n_components=(n_vols - 1))
-        ppca.fit(data_z)
+        ppca.fit(data)
         comp_ts = ppca.components_.T
         varex = ppca.explained_variance_
-        voxel_comp_weights = np.dot(np.dot(data_z, comp_ts), np.diag(1.0 / varex))
+        voxel_comp_weights = np.dot(np.dot(data, comp_ts), np.diag(1.0 / varex))
         varex_norm = ppca.explained_variance_ratio_
 
     # Compute Kappa and Rho for PCA comps
@@ -348,41 +379,55 @@ def tedpca(
         "normalized variance explained",
         "d_table_score",
     ]
-    comptable = metrics.collect.generate_metrics(
-        data_cat,
-        data_oc,
-        comp_ts,
-        adaptive_mask,
-        tes,
-        io_generator,
-        "PCA",
+    # Even if user inputted, don't fit external_regressors to PCA components
+    component_table, comp_ts = metrics.collect.generate_metrics(
+        data_cat=data_cat[mask, ...],
+        data_optcom=data_optcom[mask, :],
+        mixing=comp_ts,
+        adaptive_mask=adaptive_mask[mask],
+        mask_img=masking.unmask(mask, io_generator.mask),
+        tes=tes,
+        n_independent_echos=n_independent_echos,
+        io_generator=io_generator,
+        label="PCA",
+        external_regressors=None,
         metrics=required_metrics,
     )
 
+    # Flip signs for voxel_comp_weights to match comp_ts mixing matrix
+    # that were flipped in collect.generate_metrics
+    optimal_sign = component_table["optimal sign"].to_numpy()
+    voxel_comp_weights = voxel_comp_weights * optimal_sign[None, :]
+
     # varex_norm from PCA overrides varex_norm from dependence_metrics,
     # but we retain the original
-    comptable["estimated normalized variance explained"] = comptable[
+    component_table["estimated normalized variance explained"] = component_table[
         "normalized variance explained"
     ]
-    comptable["normalized variance explained"] = varex_norm
+    component_table["normalized variance explained"] = varex_norm * 100
 
     # write component maps to 4D image
-    comp_maps = utils.unmask(computefeats2(data_oc, comp_ts, mask), mask)
-    io_generator.save_file(comp_maps, "z-scored PCA components img")
+    data_optcom_z = stats.zscore(data_optcom[mask, :], axis=-1)
+    comp_ts_z = stats.zscore(comp_ts, axis=0)
+    comp_maps = get_coeffs(data_optcom_z, comp_ts_z)
+    del data_optcom_z, comp_ts_z
+    io_generator.save_file(comp_maps, "z-scored PCA components img", mask=mask)
 
     # Select components using decision tree
     if algorithm == "kundu":
-        comptable, metric_metadata = kundu_tedpca(
-            comptable,
+        component_table, metric_metadata = kundu_tedpca(
+            component_table,
             n_echos,
+            n_independent_echos,
             kdaw,
             rdaw,
             stabilize=False,
         )
     elif algorithm == "kundu-stabilize":
-        comptable, metric_metadata = kundu_tedpca(
-            comptable,
+        component_table, metric_metadata = kundu_tedpca(
+            component_table,
             n_echos,
+            n_independent_echos,
             kdaw,
             rdaw,
             stabilize=True,
@@ -395,25 +440,33 @@ def tedpca(
         else:
             alg_str = algorithm
         LGR.info(
-            f"Selected {comptable.shape[0]} components with {round(100 * varex_norm.sum(), 2)}% "
+            f"Selected {component_table.shape[0]} components with "
+            f"{round(varex_norm.sum() * 100, 2)}% "
             f"normalized variance explained using {alg_str} dimensionality estimate"
         )
-        comptable["classification"] = "accepted"
-        comptable["rationale"] = ""
+        component_table["classification"] = "accepted"
+        component_table["rationale"] = ""
 
     # Save decomposition files
     comp_names = [
-        io.add_decomp_prefix(comp, prefix="pca", max_value=comptable.index.max())
-        for comp in comptable.index.values
+        io.add_decomp_prefix(comp, prefix="pca", max_value=component_table.index.max())
+        for comp in component_table.index.values
     ]
 
-    mixing_df = pd.DataFrame(data=comp_ts, columns=comp_names)
+    if sample_mask is not None and not sample_mask.all():
+        # Keep one row per volume; PCA time series are undefined at censored volumes
+        comp_ts_full = np.full((sample_mask.size, comp_ts.shape[1]), np.nan)
+        comp_ts_full[sample_mask, :] = comp_ts
+        mixing_df = pd.DataFrame(data=comp_ts_full, columns=comp_names)
+    else:
+        mixing_df = pd.DataFrame(data=comp_ts, columns=comp_names)
+
     io_generator.save_file(mixing_df, "PCA mixing tsv")
 
     # Save component table and associated json
-    io_generator.save_file(comptable, "PCA metrics tsv")
+    io_generator.save_file(component_table, "PCA metrics tsv")
 
-    metric_metadata = metrics.collect.get_metadata(comptable)
+    metric_metadata = metrics.collect.get_metadata(component_table)
     io_generator.save_file(metric_metadata, "PCA metrics json")
 
     decomp_metadata = {
@@ -429,12 +482,11 @@ def tedpca(
         }
     io_generator.save_file(decomp_metadata, "PCA decomposition json")
 
-    acc = comptable[comptable.classification == "accepted"].index.values
+    acc = component_table[component_table.classification == "accepted"].index.values
     n_components = acc.size
     voxel_kept_comp_weighted = voxel_comp_weights[:, acc] * varex[None, acc]
     kept_data = np.dot(voxel_kept_comp_weighted, comp_ts[:, acc].T)
 
     kept_data = stats.zscore(kept_data, axis=1)  # variance normalize time series
-    kept_data = stats.zscore(kept_data, axis=None)  # variance normalize everything
 
     return kept_data, n_components

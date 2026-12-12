@@ -51,7 +51,7 @@ The file key names are used below the full file names in the
 General outputs from component selection
 ========================================
 
-New columns in ``selector.component_table`` and the "ICA metrics tsv" file:
+New columns in ``selector.component_table_`` and the "ICA metrics tsv" file:
 
   - classification:
     While the decision table is running, there may also be intermediate
@@ -63,13 +63,13 @@ New columns in ``selector.component_table`` and the "ICA metrics tsv" file:
     or a comma separated list of tags. These tags may be useful parameters
     for visualizing and reviewing results
 
-``selector.cross_component_metrics`` and "ICA cross component metrics json":
+``selector.cross_component_metrics_`` and "ICA cross component metrics json":
   A dictionary of metrics that are each a single value calculated across components,
   for example, kappa and rho elbows. User or pre-defined scaling factors are
   also stored here. Any constant that is used in the component classification
   processes that isn't pre-defined in the decision tree file should be saved here.
 
-``selector.component_status_table`` and "ICA status table tsv":
+``selector.component_status_table_`` and "ICA status table tsv":
   A table where each column lists the classification status of
   each component after each node was run. Columns are only added
   for runs where component statuses can change.
@@ -139,8 +139,8 @@ Each outputs field includes:
     It is possible to add a new metric to the component table during the selection process.
     This is useful if a metric is to be calculated on a subset of components based on what
     happened during previous steps in the selection process. This is **not** recommended,
-    but since it was done as part of the original kundu decision tree process defined in
-    meica it is possible.
+    but, since it was done as part of the original decision tree process used in the
+    meica and tedana_orig, it is possible.
 
 
 **************************************
@@ -160,7 +160,7 @@ Defining a custom decision tree
 Decision trees are stored in json files. The default trees are stored as part of
 the tedana code repository in `resources/decision_trees`_. The minimal tree,
 minimal.json, is a good example highlighting the structure and steps in a tree. It
-may be helpful to look at that tree while reading this section. kundu.json replicates
+may be helpful to look at that tree while reading this section. meica.json replicates
 the decision tree used in MEICA version 2.5, the predecessor to tedana. It is more
 complex, but also highlights additional possible functionality in decision trees.
 
@@ -186,7 +186,7 @@ All functions are currently in :mod:`~tedana.selection.selection_nodes`.
   to interpret.
 
 .. _resources/decision_trees: https://github.com/ME-ICA/tedana/tree/main/tedana/resources/decision_trees
-
+.. _This is an example TSV file: https://github.com/ME-ICA/tedana/tree/main/tedana/tests/data/external_regress_Ftest_3echo.tsv
 
 General information fields
 ==========================
@@ -210,11 +210,9 @@ that is used to check whether results are plausible & can help avoid mistakes.
 
 - necessary_metrics
     A list of the necessary metrics in the component table that will be used
-    by the tree. If a metric doesn't exist then this will raise an error instead
-    of executing a tree. (Depending on future code development, this could
-    potentially be used to run ``tedana`` by specifying a decision tree and
-    metrics are calculated based on the contents of this field.) If a necessary
-    metric isn't used, there will be a warning.
+    by the tree. This field defines what metrics will be calculated on each ICA
+    component. If a metric doesn't exist then this will raise an error instead
+    of executing a tree. If a necessary metric isn't used, there will be a warning.
 
 - generated_metrics
     An optional initial field. It lists metrics that are to be calculated as
@@ -223,7 +221,7 @@ that is used to check whether results are plausible & can help avoid mistakes.
     an error when these metrics are not found. One might want to calculate a new metric
     if the metric uses only a subset of the components based on previous
     classifications. This does make interpretation of results more confusing, but, since
-    this functionality was part of the kundu decision tree, it is included.
+    this functionality is part of the tedana_orig and meica decision trees, it is included.
 
 - intermediate_classifications
     A list of intermediate classifications (i.e. "provisionalaccept",
@@ -240,6 +238,124 @@ that is used to check whether results are plausible & can help avoid mistakes.
     tags in one place. Note: "Likely BOLD" is a required tag. If tedana is run and
     none of the components include the "Likely BOLD" tag, then ICA will be repeated
     with a different seed and then the selection process will repeat.
+
+External regressor configuration
+================================
+
+``external_regressor_config`` is an optional field. If this field is specified, then
+additional metrics will be calculated from the fit between external regressors and
+each component time series.
+The available statistics include F, :math:`R^2`, and p values from a linear model,
+as well as ``max_rp_corr`` for motion-regressor correlation.
+The p value from the linear model might be useful for defining a statistically
+significant fit, while :math:`R^2` can assess whether the regressors model a
+meaningful amount of variance.
+For example, even if nuisance regressors, like head motion, significantly fit an ICA
+component time series, do not reject if they only model 5% of the total variance of
+that component.
+
+Users will need to specify the
+external regressors using the ``--external`` option.
+``--external`` takes a TSV file in which each column has a header label and is the length
+of the fMRI time series.
+This functionality can be used to integrate non-multi-echo decision criteria,
+such as correlations to head motion,  CSF, or respiration time series.
+These added metrics can then be used in decision tree steps just like any other metric.
+Two demonstration trees that apply this functionality are in `resources/decision_trees`_.
+``demo_external_regressors_single_model.json`` demonstrates the simplest application
+of external regressors and ``demo_external_regressors_motion_task_models.json``
+highlights the full range of functionality.
+`This is an example TSV file`_ with column labels that work with both of these trees.
+Both these trees are based on ``minimal.json``.
+While these might be good decision trees to use as is,
+they are both called "demo" because they demonstrate what is possible,
+but the utility of these specific decision trees have **not yet** been validated.
+
+``external_regressor_config`` is a list of dictionaries.
+Each dictionary defines statistical tests to apply to a group of
+regressors specified in ``--external``.
+``demo_external_regressors_single_model.json`` includes a single dictionary
+that specifies fitting all supplied regressors to a single nuisance model that is
+used to reject components.
+``demo_external_regressors_motion_task_models`` includes one dictionary for
+a nuisance model to reject components and one for a task model to retain more
+task-correlated signal. For the nuisance model, columns with specific header names
+are also fit to partial models for motion and CSF regressors that are used to label
+why components were rejected.
+(i.e. Component X was rejected because it fit to head motion regressors.)
+Each dictionary in ``external_regressor_config`` must include the following sub-fields:
+
+- "regress_ID"
+    A descriptive name for the external regressors that will be logged.
+    Will be used in the ``selector.component_table_`` labels describing the outputs of the
+    statistical tests.
+    For example, if this field is ``nuisance`` then component table column labels will include:
+    ``Fstat nuisance model``, ``R2stat nuisance model``, and ``pval nuisance model``.
+
+- "info"
+    A brief description of the external regressors for info logging.
+
+- "report"
+    A narrative description of how the external regressors are used
+    that will be used in report logging.
+    This should include any citations, which must be included in the
+    `references BibTeX file`_.
+
+- "detrend"
+    "true" or "false" to specify whether to include detrending regressors
+    when fitting the external regressors to the ICA component time series.
+    If "true", the detrending regressors are Legendre polynomials up to order
+    ``1 + floor(duration / 150)``, where duration is the length of the run in seconds.
+    This is the same rule that AFNI uses.
+    For example, a 10-minute run will have 6 detrending regressors
+    (orders 0 through 5), regardless of the TR.
+    If "false", it will just include an intercept regressor to remove the mean.
+    This can also be an integer that defines the number of detrending regressors
+    to include, counting the intercept.
+
+- "statistic"
+    The statistical test to use for fitting the external regressors to the
+    ICA component time series. Valid options are ``"F"`` for fitting using a
+    linear model with an F statistic and ``"max_rp_corr"`` for calculating the
+    maximum correlation between component time series and an expanded
+    regressor model.
+
+- "regressors"
+    A list of strings or regular expressions to specify the columns in
+    the external regressor file to use in the model. Regular expressions begin with ``^``
+    For example, ``["^.*$"]`` would mean use all regressors in the file,
+    while ``["^mot_.*$"]`` would mean use all regressors with labels beginging with ``mot_``.
+    ``["mot_x", "mot_y_", "mot_z"]`` would be use regressors with those specific labels.
+    Capitalization is ignored.
+    Note: When tedana is run, regular expressions are replaced with the named regressors.
+    The outputted decision tree will specify what was used and might be useful for validation.
+
+An optional field is **"partial_models"**.
+This is a dictionary where each element is a descriptor and column specification is similar to
+``regressors``. For example, ``"partial_models": {"Motion": ["^mot_.*$"], "CSF": ["^csf.*$"]}``
+specifies two partial models for motion and CSF time series, where the columns in
+the external regressor tsv begin with either ``mot_`` or ``csf``.
+When this field is used, statistics will be calculated for the full model with all regressors
+and each specified partial model. This can be used to potentially reject components that fit
+any combination of nuisance regressors and also note which components fit head motion regressors.
+If this option is included, there would be added columns in ``selector.component_table_``, such as
+``Fstat nuisance Motion partial model``, ``pval nuisance Motion partial model``, and
+``R2stat nuisance Motion partial model``.
+
+``partial_models`` can only be used when ``statistic`` is ``"F"``.
+
+When ``statistic`` is ``"max_rp_corr"``, tedana builds an expanded regressor model
+from the selected ``regressors`` and adds a ``max_rp_corr {regress_ID} model`` column
+to ``selector.component_table_``.
+The expanded model contains the original N regressors, their derivatives, and both sets
+shifted forward and backward by one TR, for 6*N model columns.
+The metric also compares squared component and regressor time series, for 12*N total
+correlation comparisons per random split.
+This metric is taken from ICA-AROMA :footcite:p:`pruim2015ica`,
+but the corresponding classification step cannot be reproduced within tedana,
+as ICA-AROMA combines this metric with its "edge fraction" metric,
+which has not been implemented in tedana.
+As such, any decision-tree thresholds based on this metric must be considered experimental.
 
 
 Nodes in the decision tree
@@ -288,9 +404,8 @@ tree function:
 - ``custom_node_label``: A brief label for what happens in this node that can be used in
   a decision tree summary table or flow chart. If custom_node_label is not not defined,
   then each function has default descriptive text.
-- ``log_extra_report``, ``log_extra_info``: Text for each function call is automatically placed
-  in the logger output. In addition to that text, the text in these these strings will
-  also be included in the logger with the report or info codes respectively. These
+- ``log_extra_info``: Text for each function call is automatically placed
+  in the logger output with the info label. These
   might be useful to give a narrative explanation of why a step was parameterized a
   certain way.
 - ``only_used_metrics``: If true, this function will only return the names of the component
@@ -316,7 +431,7 @@ are good examples for how to meet these expectations.
 
 Create a dictionary called "outputs" that includes key fields that should be recorded.
 The following line should be at the end of each function to retain the output info:
-``selector.nodes[selector.current_node_idx]["outputs"] = outputs``
+``selector.nodes[selector.current_node_idx_]["outputs"] = outputs``
 
 Additional fields can be used to log function-specific information, but the following
 fields are common and may be used by other parts of the code:
@@ -340,7 +455,7 @@ Before any data are touched in the function, there should be an
 call. This will be useful to gather all metrics a tree will use without requiring a
 specific dataset.
 
-Existing functions define ``function_name_idx = f"Step {selector.current_node_idx}: [text of function_name]``.
+Existing functions define ``function_name_idx = f"Step {selector.current_node_idx_}: [text of function_name]``.
 This is used in logging and is cleaner to initialize near the top of each function.
 
 Each function has code that creates a default node label in ``outputs["node_label"]``.
@@ -351,8 +466,8 @@ that should be used instead.
 Calculation nodes should check if the value they are calculating was already calculated
 and output a warning if the function overwrites an existing value
 
-Code that adds the text ``log_extra_info`` and ``log_extra_report`` into the appropriate
-logs (if they are provided by the user)
+Code that adds the text ``log_extra_info`` into the output
+log (if they are provided by the user)
 
 After the above information is included,
 all functions will call :func:`~tedana.selection.selection_utils.selectcomps2use`,
@@ -379,7 +494,7 @@ dataframe column that is True or False for the components in ``decide_comps`` ba
 the function's criteria.
 That column is an input to :func:`~tedana.selection.selection_utils.change_comptable_classifications`,
 which will update the component_table classifications, update the classification history
-in component_status_table, and update the component classification_tags. Components not
+in ``selector.component_status_table_``, and update the component classification_tags. Components not
 in ``decide_comps`` retain their existing classifications and tags.
 :func:`~tedana.selection.selection_utils.change_comptable_classifications`
 also returns and should assign values to
@@ -387,7 +502,7 @@ also returns and should assign values to
 identified as true or false within each function.
 
 For calculation functions, the calculated values should be added as a value/key pair to
-both ``selector.cross_component_metrics`` and ``outputs``.
+both ``selector.cross_component_metrics_`` and ``outputs``.
 
 :func:`~tedana.selection.selection_utils.log_decision_tree_step`
 puts the relevant info from the function call into the program's output log.
@@ -396,7 +511,7 @@ Every function should end with:
 
 .. code-block:: python
 
-  selector.nodes[selector.current_node_idx]["outputs"] = outputs
+  selector.nodes[selector.current_node_idx_]["outputs"] = outputs
   return selector
 
   functionname.__doc__ = (functionname.__doc__.format(**DECISION_DOCS))
@@ -409,3 +524,7 @@ documentation.
 If you have made it this far, congratulations!!! If you follow these steps, you'll be able
 to impress your colleagues, friends, and family by designing your very own decision
 tree functions.
+
+References
+==========
+.. footbibliography::

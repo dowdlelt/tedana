@@ -1,10 +1,19 @@
 # setuptools-scm
 tedana/_version.py
 
+docs/superpowers
+
 .DS_Store
 docs/generated/
 .pytest_cache/
 .testing_data_cache/
+
+# For decision tree .tex flow charts do not archive intermediate files
+decision_tree*.aux
+decision_tree*.fdb_latexmk
+decision_tree*.fls
+decision_tree*.log
+decision_tree*.synctex.gz
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -116,3 +125,7 @@ ENV/
 
 # vim swap files
 *.swp
+
+
+# Local agent instruction files
+CLAUDE.md

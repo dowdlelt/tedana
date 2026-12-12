@@ -1,4 +1,9 @@
 <style type="text/css">
+  .brainplot {
+    width: 50%;
+    height: auto;
+  }
+
   .report {
     display: flex;
     flex-direction: column;
@@ -34,9 +39,6 @@
 
   .carpet-plots {
     float: left;
-  }
-
-  .carpet-plots {
     margin-left: 5%;
     margin-right: 5%;
     margin-bottom: 100px;
@@ -57,6 +59,13 @@
     margin-bottom: 150px;
     height: auto;
     float: left;
+  }
+
+  .tsne-plots {
+    float: left;
+    margin-left: 5%;
+    margin-right: 5%;
+    margin-bottom: 100px;
   }
 
   button {
@@ -161,39 +170,585 @@
     padding: 2em !important;
     border-radius: 5px;
   }
+
+  /* Tab styles */
+  .tab-pane {
+    display: none;
+  }
+
+  /* flow-root makes each pane contain its floated children. */
+  .tab-pane.is-active {
+    display: flow-root;
+  }
+
+  .tedana-tabs {
+    /* pure-menu-horizontal sets width:100%, which overflows once margins are added. */
+    width: auto;
+    margin: 0 5% 20px 5%;
+    border-bottom: 1px solid #ddd;
+  }
+
+  .tedana-tabs button.pure-menu-link {
+    float: none;
+    height: auto;
+    margin-right: 0;
+    background: none;
+    border: none;
+    border-radius: 0;
+    font-size: 1em;
+    font-weight: 400;
+    cursor: pointer;
+  }
+
+  .tedana-tabs .pure-menu-selected button.pure-menu-link {
+    color: #000;
+    font-weight: 700;
+    box-shadow: inset 0 -3px 0 #0078e7;
+  }
+
+  .tedana-tabs button.pure-menu-link:focus-visible {
+    outline: 2px solid #0078e7;
+    outline-offset: -2px;
+  }
+
+  .tree-tables {
+    float: left;
+    margin-left: 5%;
+    margin-right: 5%;
+    margin-bottom: 100px;
+    max-width: 90%;
+  }
+
+  .table-scroll {
+    overflow-x: auto;
+  }
+
+  /* Rica button styles */
+  .rica-button-container {
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    z-index: 1000;
+  }
+
+  .rica-button {
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    border: none;
+    border-radius: 8px;
+    color: white;
+    padding: 12px 20px;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4);
+    transition: transform 0.2s, box-shadow 0.2s;
+    float: none;
+    height: auto;
+  }
+
+  .rica-button:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(102, 126, 234, 0.5);
+    opacity: 1;
+  }
+
+  .rica-button:active {
+    transform: translateY(0);
+    float: none;
+    margin-top: 0;
+  }
+
+  /* Rica modal styles */
+  .rica-modal-overlay {
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.5);
+    z-index: 2000;
+    justify-content: center;
+    align-items: center;
+  }
+
+  .rica-modal {
+    background: white;
+    border-radius: 12px;
+    padding: 30px;
+    max-width: 500px;
+    width: 90%;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.2);
+    position: relative;
+  }
+
+  .rica-modal h2 {
+    margin: 0 0 15px 0;
+    color: #333;
+    font-size: 24px;
+  }
+
+  .rica-modal p {
+    color: #555;
+    line-height: 1.6;
+    margin-bottom: 15px;
+  }
+
+  .rica-modal code {
+    background: #f4f4f4;
+    padding: 10px 15px;
+    border-radius: 6px;
+    display: block;
+    font-family: 'Courier New', monospace;
+    font-size: 14px;
+    color: #333;
+    margin: 15px 0;
+  }
+
+  .rica-modal-close {
+    position: absolute;
+    top: 15px;
+    right: 15px;
+    background: none;
+    border: none;
+    font-size: 24px;
+    cursor: pointer;
+    color: #999;
+    padding: 0;
+    width: 30px;
+    height: 30px;
+    line-height: 30px;
+    float: none;
+  }
+
+  .rica-modal-close:hover {
+    color: #333;
+    opacity: 1;
+  }
+
+  .rica-modal-buttons {
+    display: flex;
+    gap: 10px;
+    margin-top: 20px;
+  }
+
+  .rica-modal-btn {
+    flex: 1;
+    padding: 12px 20px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.2s;
+    float: none;
+    height: auto;
+  }
+
+  .rica-modal-btn-primary {
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    border: none;
+  }
+
+  .rica-modal-btn-secondary {
+    background: #f0f0f0;
+    color: #333;
+    border: 1px solid #ddd;
+  }
 </style>
-<div class="content">
-  <h1>ICA components</h1>
-  $content
+
+<!-- Rica Button -->
+<div class="rica-button-container">
+  <button type="button" class="rica-button" onclick="openRicaModal()" aria-haspopup="dialog">
+    🔍 Open in Rica
+  </button>
 </div>
-<div class="carpet-plots">
-  <h1>Carpet plots</h1>
-  <div class="carpet-wrapper">
-    <div class="carpet-buttons">$buttons</div>
-    <div class="carpet-plots-image">
-      <img id="imgCarpetPlot" src="$initialCarpet" />
+
+<!-- Rica Modal -->
+<div class="rica-modal-overlay" id="ricaModal" role="dialog" aria-modal="true" aria-labelledby="ricaModalTitle">
+  <div class="rica-modal">
+    <button type="button" class="rica-modal-close" onclick="closeRicaModal()" aria-label="Close modal">×</button>
+    <h2 id="ricaModalTitle">Open in Rica</h2>
+    <p>
+      <strong>Rica</strong> is an interactive web-based tool for exploring ICA components
+      with 3D brain visualization and
+      can be used to manually change component classifications.
+    </p>
+    <p>
+      To view these results in Rica locally, run this command in your output directory:
+    </p>
+    <code>python open_rica_report.py</code>
+    <p style="font-size: 13px; color: #777;">
+      This will download Rica (if needed), start a local server, and open your browser.
+    </p>
+    <div class="rica-modal-buttons">
+      <button type="button" class="rica-modal-btn rica-modal-btn-secondary" onclick="closeRicaModal()">
+        Close
+      </button>
+      <button type="button" class="rica-modal-btn rica-modal-btn-primary" onclick="openRicaWebsite()">
+        Learn more about Rica →
+      </button>
     </div>
+  </div>
+</div>
+
+<!-- Tab bar -->
+<div class="tedana-tabs pure-menu pure-menu-horizontal">
+  <ul class="pure-menu-list" role="tablist" aria-label="Report sections">
+    <li class="pure-menu-item">
+      <button type="button" class="pure-menu-link" role="tab" id="tab-info"
+              aria-controls="pane-info" aria-selected="false" tabindex="-1">Info</button>
+    </li>
+    {% if pcaExists %}
+    <li class="pure-menu-item">
+      <button type="button" class="pure-menu-link" role="tab" id="tab-pca"
+              aria-controls="pane-pca" aria-selected="false" tabindex="-1">PCA</button>
+    </li>
+    {% endif %}
+    <li class="pure-menu-item pure-menu-selected">
+      <button type="button" class="pure-menu-link" role="tab" id="tab-ica"
+              aria-controls="pane-ica" aria-selected="true" tabindex="0">ICA</button>
+    </li>
+    {% if treeExists %}
+    <li class="pure-menu-item">
+      <button type="button" class="pure-menu-link" role="tab" id="tab-tree"
+              aria-controls="pane-tree" aria-selected="false" tabindex="-1">Tree</button>
+    </li>
+    {% endif %}
+    <li class="pure-menu-item">
+      <button type="button" class="pure-menu-link" role="tab" id="tab-carpet"
+              aria-controls="pane-carpet" aria-selected="false" tabindex="-1">Carpet</button>
+    </li>
+    {% if decayExists %}
+    <li class="pure-menu-item">
+      <button type="button" class="pure-menu-link" role="tab" id="tab-decay"
+              aria-controls="pane-decay" aria-selected="false" tabindex="-1">Decay</button>
+    </li>
+    {% endif %}
+  </ul>
+</div>
+
+<!-- Info tab -->
+<div class="tab-pane" id="pane-info" role="tabpanel" aria-labelledby="tab-info" tabindex="0">
+  <div class="qc-summary-card">
+    <h1>tedana QC summary</h1>
+    <table>
+      {% for section in qcCard %}
+      <tr>
+        <th colspan="2" style="text-align: left; padding-top: 0.75em; border-bottom: 1px solid #ccc;">{{ section.title }}</th>
+      </tr>
+      {% for row in section.rows %}
+      <tr>
+        <td style="text-align: left; padding-right: 1em; white-space: nowrap; font-weight: 600;">{{ row.label }}</td>
+        <td>{{ row.value }}</td>
+      </tr>
+      {% endfor %}
+      {% endfor %}
+    </table>
   </div>
   <div class="info">
     <h1>Info</h1>
-    $info
+    {{ info }}
   </div>
   <div class="about">
     <h1>About tedana</h1>
-    $about
+    {{ about }}
   </div>
   <div class="content references">
     <h1>References</h1>
     <ul>
-      $references
+      {{ references }}
     </ul>
   </div>
 </div>
 
+{% if pcaExists %}
+<!-- PCA tab -->
+<div class="tab-pane" id="pane-pca" role="tabpanel" aria-labelledby="tab-pca" tabindex="0">
+  {% if mapcaExists %}
+  <div class="carpet-plots">
+    <h1>PCA dimensionality</h1>
+    <h2>maPCA criteria</h2>
+    <div class="carpet-plots-image">
+      <img
+        id="pcaCriteriaPlot"
+        src="{{ pcaCriteriaPlot }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+    <h2>Variance explained</h2>
+    <div class="carpet-plots-image">
+      <img
+        id="pcaVariancePlot"
+        src="{{ pcaVariancePlot }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+  </div>
+  {% endif %}
+  {% if varexpPlots.PCA %}
+  <div class="carpet-plots">
+    <h1>PCA variance explained map</h1>
+    <p>
+      Percent of each voxel's variance in the optimally combined data that is explained by
+      the PCA components retained for ICA (0-100%).
+    </p>
+    <div class="carpet-plots-image">
+      <img
+        id="pcaVarexpMap"
+        src="{{ varexpPlots.PCA }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+<!-- ICA tab -->
+<div class="tab-pane is-active" id="pane-ica" role="tabpanel" aria-labelledby="tab-ica" tabindex="0">
+  <div class="content">
+    <h1>ICA components</h1>
+    {{ content }}
+  </div>
+  <div>{{ tsne }}</div>
+  {% if varexpPlots.ICA %}
+  <div class="carpet-plots">
+    <h1>ICA variance explained maps</h1>
+    <p>
+      Percent of each voxel's variance in the optimally combined data (0-100%).
+      The accepted and rejected maps show the variance of the data reconstructed from
+      only those components, using betas from the full ICA model.
+      Because ICA components are not orthogonal, the accepted, rejected, and unmodeled
+      maps do not necessarily sum to 100%.
+    </p>
+    <div class="carpet-wrapper">
+      <div class="carpet-buttons">
+        {% for desc, title, color in [
+          ("ICA", "All components", "blue"),
+          ("ICAAccepted", "Accepted components", "green"),
+          ("ICARejected", "Rejected components", "red"),
+          ("ICAUnmodeled", "Unmodeled variance", "yellow"),
+        ] %}
+        {% if varexpPlots[desc] %}
+        <button
+          class="{{ color }}"
+          type="button"
+          id="varexpButton{{ desc }}"
+          data-src="{{ varexpPlots[desc] }}"
+          aria-pressed="{{ 'true' if desc == 'ICA' else 'false' }}"
+          onClick="updateVarexpPlot(this)"
+        >
+          {{ title }}
+        </button>
+        {% endif %}
+        {% endfor %}
+      </div>
+      <div class="carpet-plots-image">
+        <img
+          id="imgVarexpPlot"
+          src="{{ varexpPlots.ICA }}"
+          alt="ICA variance explained map: All components"
+          style="width: 95%; max-width: 1200px; height: auto"
+        />
+      </div>
+    </div>
+  </div>
+  {% endif %}
+  {% if externalRegressorsExist %}
+  <div class="carpet-plots">
+    <div class="carpet-plots-image">
+    <h1>External Regressors</h1>
+    <img
+      id="externalRegressorCorrelations"
+      src="{{ externalRegressorCorrelations }}"
+      style="width: 95%; max-width: 1200px; height: auto"
+    />
+    {% if externalRegressorTimeseriesExist %}
+    <img
+      id="externalRegressorTimeseries"
+      src="{{ externalRegressorTimeseries }}"
+      style="width: 95%; max-width: 1200px; height: auto"
+    />
+    {% endif %}
+    </div>
+  </div>
+  {% endif %}
+</div>
+
+<!-- Tree tab -->
+{% if treeExists %}
+<div class="tab-pane" id="pane-tree" role="tabpanel" aria-labelledby="tab-tree" tabindex="0">
+  <div class="tree-tables">
+    {% if treeTable %}
+    <h1>Decision tree</h1>
+    <p>
+      Each node of the component selection decision tree, in the order it was applied.
+      "Components true" and "Components false" are the numbers of components that did and
+      did not meet each node's condition, and are only reported for nodes that make a
+      decision.
+    </p>
+    <div class="table-scroll">{{ treeTable }}</div>
+    {% endif %}
+    {% if statusTable %}
+    <h2>Component status by node</h2>
+    <p>The classification of every component after each node of the decision tree.</p>
+    <div class="table-scroll">{{ statusTable }}</div>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+<!-- Carpet tab -->
+<div class="tab-pane" id="pane-carpet" role="tabpanel" aria-labelledby="tab-carpet" tabindex="0">
+  <div class="carpet-plots">
+    <h1>Carpet plots</h1>
+    <div class="carpet-wrapper">
+      <div class="carpet-buttons">{{ buttons }}</div>
+      <div class="carpet-plots-image">
+        <img
+          id="imgCarpetPlot"
+          src="{{ initialCarpet }}"
+          style="width: 95%; max-width: 1200px; height: auto"
+        />
+      </div>
+    </div>
+  </div>
+  {% if gsr or mir %}
+  <div class="carpet-plots">
+    <h2>Global Signal Control</h2>
+      {% if gsr %}
+        <h3>Global Signal Regression</h3>
+        <div class="carpet-plots-image">
+          <img
+            id="gsrPlot"
+            src="{{ gsrPlot }}"
+            style="width: 95%; max-width: 1200px; height: auto"
+          />
+        </div>
+      {% endif %}
+      {% if mir %}
+        <h3>Minimum Image Regression</h3>
+        <div class="carpet-plots-image">
+          <img
+            id="mirPlot"
+            src="{{ mirPlot }}"
+            style="width: 95%; max-width: 1200px; height: auto"
+          />
+        </div>
+      {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+<!-- Decay tab -->
+{% if decayExists %}
+<div class="tab-pane" id="pane-decay" role="tabpanel" aria-labelledby="tab-decay" tabindex="0">
+  {% if adaptiveMaskExists %}
+  <div class="carpet-plots">
+    <h1>Masking</h1>
+    <h2>Adaptive mask</h2>
+    <img
+      id="adaptiveMask"
+      src="{{ adaptiveMask }}"
+      style="width: 95%; max-width: 1200px; height: auto"
+    />
+  </div>
+  {% endif %}
+  {% if t2starExists or s0Exists %}
+  <div class="carpet-plots">
+    <h1>Parameter estimates</h1>
+    {% if t2starExists %}
+    <h2>T2*</h2>
+    <div class="carpet-plots-image">
+      <img
+        id="t2starBrainPlot"
+        src="{{ t2starBrainPlot }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+    <div class="carpet-plots-image">
+      <img
+        id="t2starHistogram"
+        src="{{ t2starHistogram }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+    {% endif %} {% if s0Exists %}
+    <h2>S0</h2>
+    <div class="carpet-plots-image">
+      <img
+        id="s0BrainPlot"
+        src="{{ s0BrainPlot }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+    <div class="carpet-plots-image">
+      <img
+        id="s0Histogram"
+        src="{{ s0Histogram }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if rmseExists or varianceExists %}
+  <div class="carpet-plots">
+    <h1>Curve-fit quality</h1>
+    {% if rmseExists %}
+    <h2>
+      T2* and S0 model fit (RMSE). (Scaled between 2nd and 98th percentiles)
+    </h2>
+    <div class="carpet-plots-image">
+      <img
+        id="rmseBrainPlot"
+        src="{{ rmseBrainPlot }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+    <div class="carpet-plots-image">
+      <img
+        id="rmseTimeseries"
+        src="{{ rmseTimeseries }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+    {% endif %} {% if varianceExists %}
+    <h3>T2* Estimate Variance</h3>
+    <div class="carpet-plots-image">
+      <img
+        id="t2starVariancePlot"
+        src="{{ t2starVariancePlot }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+    <h3>S0 Estimate Variance</h3>
+    <div class="carpet-plots-image">
+      <img
+        id="s0VariancePlot"
+        src="{{ s0VariancePlot }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+    <h3>T2* and S0 Estimate Covariance</h3>
+    <div class="carpet-plots-image">
+      <img
+        id="t2sS0CovariancePlot"
+        src="{{ t2sS0CovariancePlot }}"
+        style="width: 95%; max-width: 1200px; height: auto"
+      />
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
 <script type="text/javascript">
   function updateCarpetPlot(name) {
     // Create variable to hold the image source
-    let carpetPlot = "./figures/$prefix";
+    let carpetPlot = "./figures/{{ prefix }}";
 
     if (name == "optcom") {
       carpetPlot += "carpet_optcom.svg";
@@ -214,6 +769,115 @@
     // Update the image source
     document.getElementById("imgCarpetPlot").src = carpetPlot;
   }
+
+  function updateVarexpPlot(button) {
+    // Show the variance explained map for the clicked button
+    const img = document.getElementById("imgVarexpPlot");
+    img.src = button.dataset.src;
+    img.alt = "ICA variance explained map: " + button.textContent.trim();
+    button.parentElement.querySelectorAll("button").forEach(function (b) {
+      b.setAttribute("aria-pressed", b === button ? "true" : "false");
+    });
+  }
+
+  // Tab switching, following the ARIA tabs pattern
+  (function () {
+    var tabs = Array.prototype.slice.call(
+      document.querySelectorAll('.tedana-tabs [role="tab"]')
+    );
+
+    function selectTab(tab, setFocus) {
+      tabs.forEach(function (other) {
+        var isSelected = other === tab;
+        other.setAttribute("aria-selected", isSelected ? "true" : "false");
+        other.setAttribute("tabindex", isSelected ? "0" : "-1");
+        other.parentNode.classList.toggle("pure-menu-selected", isSelected);
+        document
+          .getElementById(other.getAttribute("aria-controls"))
+          .classList.toggle("is-active", isSelected);
+      });
+      if (setFocus) {
+        tab.focus();
+      }
+    }
+
+    tabs.forEach(function (tab, index) {
+      tab.addEventListener("click", function () {
+        selectTab(tab, false);
+      });
+      tab.addEventListener("keydown", function (event) {
+        var offset = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+        if (offset) {
+          event.preventDefault();
+          selectTab(tabs[(index + offset + tabs.length) % tabs.length], true);
+        } else if (event.key === "Home" || event.key === "End") {
+          event.preventDefault();
+          selectTab(event.key === "Home" ? tabs[0] : tabs[tabs.length - 1], true);
+        }
+      });
+    });
+  })();
+
+  // Rica modal functions with accessibility support
+  var ricaModalTrigger = null;
+
+  function openRicaModal() {
+    ricaModalTrigger = document.activeElement;
+    var modal = document.getElementById("ricaModal");
+    modal.style.display = "flex";
+    // Focus the close button when modal opens
+    var closeBtn = modal.querySelector(".rica-modal-close");
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeRicaModal() {
+    document.getElementById("ricaModal").style.display = "none";
+    // Return focus to the element that opened the modal
+    if (ricaModalTrigger) {
+      ricaModalTrigger.focus();
+      ricaModalTrigger = null;
+    }
+  }
+
+  function openRicaWebsite() {
+    window.open("https://github.com/ME-ICA/rica", "_blank");
+  }
+
+  // Close modal when clicking outside
+  document.getElementById("ricaModal").addEventListener("click", function(event) {
+    if (event.target === this) {
+      closeRicaModal();
+    }
+  });
+
+  // Close modal with Escape key and trap focus within modal
+  document.addEventListener("keydown", function(event) {
+    var modal = document.getElementById("ricaModal");
+    if (modal.style.display !== "flex") return;
+
+    if (event.key === "Escape") {
+      closeRicaModal();
+      return;
+    }
+
+    // Trap focus within modal
+    if (event.key === "Tab") {
+      var focusable = modal.querySelectorAll("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])");
+      if (!focusable || focusable.length === 0) {
+        return;
+      }
+      var first = focusable[0];
+      var last = focusable[focusable.length - 1];
+
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  });
 </script>
 
-$javascript
+{{ javascript }}

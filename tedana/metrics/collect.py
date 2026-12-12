@@ -2,59 +2,101 @@
 
 import logging
 import os.path as op
+from typing import Dict, List, Tuple, Union
 
+import nibabel as nb
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 
 from tedana import io, utils
-from tedana.metrics import dependence
-from tedana.metrics._utils import dependency_resolver, determine_signs, flip_components
-from tedana.stats import getfbounds
+from tedana.metrics import dependence, external
+from tedana.metrics._utils import (
+    dependency_resolver,
+    determine_signs,
+    flip_components,
+)
+from tedana.metrics.frequency import calculate_hfc
+from tedana.stats import getfbounds, voxelwise_univariate_zstats
 
 LGR = logging.getLogger("GENERAL")
 RepLGR = logging.getLogger("REPORT")
 
 
 def generate_metrics(
-    data_cat,
-    data_optcom,
-    mixing,
-    adaptive_mask,
-    tes,
-    io_generator,
-    label,
-    metrics=None,
-):
+    *,
+    data_cat: npt.NDArray,
+    data_optcom: npt.NDArray,
+    mixing: npt.NDArray,
+    adaptive_mask: npt.NDArray,
+    tes: Union[List[int], List[float], npt.NDArray],
+    mask_img: nb.Nifti1Image,
+    n_independent_echos: int = None,
+    io_generator: io.OutputGenerator,
+    label: str,
+    tr: float = None,
+    external_regressors: Union[pd.DataFrame, None] = None,
+    external_regressor_config: Union[List[Dict], None] = None,
+    seed: int = 0,
+    metrics: Union[List[str], None] = None,
+    sample_mask: Union[npt.NDArray, None] = None,
+) -> Tuple[pd.DataFrame, npt.NDArray]:
     """Fit TE-dependence and -independence models to components.
 
     Parameters
     ----------
-    data_cat : (S x E x T) array_like
-        Input data, where `S` is samples, `E` is echos, and `T` is time
-    data_optcom : (S x T) array_like
+    data_cat : (Mb x E x T) array_like
+        Input data, where `Mb` is samples in base mask, `E` is echos, and `T` is time
+    data_optcom : (Mb x T) array_like
         Optimally combined data
     mixing : (T x C) array_like
-        Mixing matrix for converting input data to component space, where `C`
-        is components and `T` is the same as in `data_cat`
-    adaptive_mask : (S) array_like
+        Mixing matrix for converting input data to component space,
+        where `C` is components and `T` is the same as in `data_cat`
+    adaptive_mask : (Mb) array_like
         Array where each value indicates the number of echoes with good signal
-        for that voxel. This mask may be thresholded; for example, with values
-        less than 3 set to 0.
+        for that voxel.
+        This mask may be thresholded; for example, with values less than 3 set to 0.
         For more information on thresholding, see `make_adaptive_mask`.
     tes : list
-        List of echo times associated with `data_cat`, in milliseconds
+        List of echo times associated with `data_cat`, in seconds
+    n_independent_echos : int
+        Number of independent echoes to use in goodness of fit metrics (fstat).
+        Primarily used for EPTI acquisitions.
+        If None, number of echoes will be used. Default is None.
     io_generator : tedana.io.OutputGenerator
         The output generator object for this workflow
     label : str in ['ICA', 'PCA']
         The label for this metric generation type
+    tr : float, optional
+        Repetition time of the fMRI data in seconds.  Required when ``metrics``
+        includes ``"HFC"`` or when ``"detrend"`` is True for any model in
+        ``external_regressor_config``.  Default is None.
+    external_regressors : None or :obj:`pandas.DataFrame`, optional
+        External regressors (e.g., motion parameters, physiological noise)
+        to correlate with ICA components.
+        If None, no external regressor metrics will be calculated.
+    external_regressor_config : :obj:`list[dic]t`
+        A list of dictionaries defining how to fit external regressors to component time series
+    seed : :obj:`int`, optional
+        Random seed for metrics that use random sampling. Default is 0.
     metrics : list
         List of metrics to return
+    sample_mask : (T_full,) array_like of bool or None, optional
+        Temporal censoring mask (True = retained) over the full post-dummy time series.
+        If given, ``data_cat``, ``data_optcom``, and ``mixing`` must contain only the
+        retained volumes (``sample_mask.sum()`` of them), and time-dependent metrics
+        (HFC) use the retained volumes' acquisition times. Default is None.
 
     Returns
     -------
-    comptable : (C x X) :obj:`pandas.DataFrame`
-        Component metric table. One row for each component, with a column for
-        each metric. The index is the component number.
+    component_table : (C x X) :obj:`pandas.DataFrame`
+        Component metric table. One row for each component, with a column for each metric.
+        The index is the component number.
+    mixing : (T x C) array_like
+        Mixing matrix for converting input data to component space,
+        where `C` is components and `T` is the same as in `data_cat`
+        The signs of a component time series are flipped so that the components spatial map
+        has more positive voxel weights
     """
     # Load metric dependency tree from json file
     dependency_config = op.join(utils.get_resource_path(), "config", "metrics.json")
@@ -62,6 +104,17 @@ def generate_metrics(
 
     if metrics is None:
         metrics = ["map weight"]
+
+    if external_regressors is not None:
+        if external_regressor_config is None:
+            raise ValueError(
+                "If external_regressors is defined, then "
+                "external_regressor_config also needs to be defined."
+            )
+        dependency_config = external.add_external_dependencies(
+            dependency_config, external_regressor_config
+        )
+
     RepLGR.info(f"The following metrics were calculated: {', '.join(metrics)}.")
 
     if not (data_cat.shape[0] == data_optcom.shape[0] == adaptive_mask.shape[0]):
@@ -73,7 +126,7 @@ def generate_metrics(
     elif data_cat.shape[1] != len(tes):
         raise ValueError(
             f"Second dimension of data_cat ({data_cat.shape[1]}) does not match "
-            f"number of echoes provided (tes; {len(tes)})"
+            f"number of echoes provided ({tes}; {len(tes)})"
         )
     elif not (data_cat.shape[2] == data_optcom.shape[1] == mixing.shape[0]):
         raise ValueError(
@@ -82,19 +135,21 @@ def generate_metrics(
             "match."
         )
 
-    # Derive mask from thresholded adaptive mask
-    mask = adaptive_mask >= 3
-
-    # Apply masks before anything else
-    data_cat = data_cat[mask, ...]
-    data_optcom = data_optcom[mask, :]
-    adaptive_mask = adaptive_mask[mask]
+    if sample_mask is not None:
+        sample_mask = np.asarray(sample_mask, dtype=bool)
+        if sample_mask.sum() != mixing.shape[0]:
+            raise ValueError(
+                f"The sample mask retains {sample_mask.sum()} volumes, but the data and "
+                f"mixing matrix have {mixing.shape[0]}. Pass retained volumes only."
+            )
 
     # Ensure that echo times are in an array, rather than a list
     tes = np.asarray(tes)
 
-    # Get reference image from io_generator
-    ref_img = io_generator.reference_img
+    # use either the inputted number of indie echoes or the total number of echoes
+    # to calculate the threshold for f tests
+    f_thresh, _, _ = getfbounds(n_independent_echos or len(tes))
+    proportion_threshold = 95  # top 5% of voxels for standardized parameter estimate maps
 
     required_metrics = dependency_resolver(
         dependency_config["dependencies"],
@@ -108,51 +163,73 @@ def generate_metrics(
     # Generate the component table, which will be filled out, column by column,
     # throughout this function
     n_components = mixing.shape[1]
-    comptable = pd.DataFrame(index=np.arange(n_components, dtype=int))
-    comptable["Component"] = [
-        io.add_decomp_prefix(comp, prefix=label, max_value=comptable.shape[0])
-        for comp in comptable.index.values
+    component_table = pd.DataFrame(index=np.arange(n_components, dtype=int))
+    component_table["Component"] = [
+        io.add_decomp_prefix(comp, prefix=label, max_value=component_table.shape[0])
+        for comp in component_table.index.values
     ]
 
     # Metric maps
     # Maps will be stored as arrays in an easily-indexable dictionary
     metric_maps = {}
     if "map weight" in required_metrics:
-        LGR.info("Calculating weight maps")
-        metric_maps["map weight"] = dependence.calculate_weights(data_optcom, mixing)
+        LGR.info("Calculating standardized parameter estimate maps for optimally combined data")
+        metric_maps["map weight"] = dependence.calculate_weights(
+            data_optcom=data_optcom,
+            mixing=mixing,
+        )
         signs = determine_signs(metric_maps["map weight"], axis=0)
-        comptable["optimal sign"] = signs
+        component_table["optimal sign"] = signs
         metric_maps["map weight"], mixing = flip_components(
             metric_maps["map weight"], mixing, signs=signs
         )
+        if io_generator.verbose:
+            io_generator.save_file(
+                metric_maps["map weight"] ** 2,
+                f"{label} component weights img",
+                mask=mask_img,
+            )
 
     if "map optcom betas" in required_metrics:
-        LGR.info("Calculating parameter estimate maps for optimally combined data")
-        metric_maps["map optcom betas"] = dependence.calculate_betas(data_optcom, mixing)
+        LGR.info("Calculating unstandardized parameter estimate maps for optimally combined data")
+        metric_maps["map optcom betas"] = dependence.calculate_betas(
+            data=data_optcom,
+            mixing=mixing,
+        )
         if io_generator.verbose:
-            metric_maps["map echo betas"] = dependence.calculate_betas(data_cat, mixing)
+            metric_maps["map echo betas"] = dependence.calculate_betas(
+                data=data_cat,
+                mixing=mixing,
+            )
 
     if "map percent signal change" in required_metrics:
         LGR.info("Calculating percent signal change maps")
         # used in kundu v3.2 tree
         metric_maps["map percent signal change"] = dependence.calculate_psc(
-            data_optcom, metric_maps["map optcom betas"]
+            data_optcom=data_optcom,
+            optcom_betas=metric_maps["map optcom betas"],
         )
 
-    if "map Z" in required_metrics:
-        LGR.info("Calculating z-statistic maps")
-        metric_maps["map Z"] = dependence.calculate_z_maps(metric_maps["map weight"])
-
-        if io_generator.verbose:
-            io_generator.save_file(
-                utils.unmask(metric_maps["map Z"] ** 2, mask),
-                label + " component weights img",
-            )
+    if "map univariate Z statistics" in required_metrics:
+        LGR.info("Calculating univariate z-statistic maps")
+        # The univariate z-statistic maps are the result of a voxelwise univariate
+        # (i.e., one component at a time) regression of the optimally combined data on each
+        # component in the mixing matrix.
+        # This works around the fragility of z-statistics when there are many components and
+        # few degrees of freedom.
+        metric_maps["map univariate Z statistics"] = voxelwise_univariate_zstats(
+            data=data_optcom,
+            mixing=mixing,
+        )
 
     if ("map FT2" in required_metrics) or ("map FS0" in required_metrics):
         LGR.info("Calculating F-statistic maps")
         m_t2, m_s0, p_m_t2, p_m_s0 = dependence.calculate_f_maps(
-            data_cat, metric_maps["map Z"], mixing, adaptive_mask, tes
+            data_cat=data_cat,
+            mixing=mixing,
+            adaptive_mask=adaptive_mask,
+            tes=tes,
+            n_independent_echos=n_independent_echos,
         )
         metric_maps["map FT2"] = m_t2
         metric_maps["map FS0"] = m_s0
@@ -161,92 +238,122 @@ def generate_metrics(
 
         if io_generator.verbose:
             io_generator.save_file(
-                utils.unmask(metric_maps["map FT2"], mask),
-                label + " component F-T2 img",
+                metric_maps["map FT2"],
+                f"{label} component F-T2 img",
+                mask=mask_img,
             )
             io_generator.save_file(
-                utils.unmask(metric_maps["map FS0"], mask),
-                label + " component F-S0 img",
+                metric_maps["map FS0"],
+                f"{label} component F-S0 img",
+                mask=mask_img,
             )
 
-    if "map Z clusterized" in required_metrics:
-        LGR.info("Thresholding z-statistic maps")
-        z_thresh = 1.95
-        metric_maps["map Z clusterized"] = dependence.threshold_map(
-            metric_maps["map Z"], mask, ref_img, z_thresh
+    if "map weight clusterized" in required_metrics:
+        LGR.info("Thresholding standardized parameter estimate maps")
+        metric_maps["map weight clusterized"] = dependence.threshold_map(
+            maps=metric_maps["map weight"],
+            mask_img=mask_img,
+            proportion_threshold=proportion_threshold,
         )
 
     if "map FT2 clusterized" in required_metrics:
-        LGR.info("Calculating T2* F-statistic maps")
-        f_thresh, _, _ = getfbounds(len(tes))
+        LGR.info("Thresholding T2* F-statistic maps")
         metric_maps["map FT2 clusterized"] = dependence.threshold_map(
-            metric_maps["map FT2"], mask, ref_img, f_thresh
+            maps=metric_maps["map FT2"],
+            mask_img=mask_img,
+            value_threshold=f_thresh,
         )
 
     if "map FS0 clusterized" in required_metrics:
-        LGR.info("Calculating S0 F-statistic maps")
-        f_thresh, _, _ = getfbounds(len(tes))
+        LGR.info("Thresholding S0 F-statistic maps")
         metric_maps["map FS0 clusterized"] = dependence.threshold_map(
-            metric_maps["map FS0"], mask, ref_img, f_thresh
+            maps=metric_maps["map FS0"],
+            mask_img=mask_img,
+            value_threshold=f_thresh,
         )
 
     # Intermediate metrics
     if "countsigFT2" in required_metrics:
         LGR.info("Counting significant voxels in T2* F-statistic maps")
-        comptable["countsigFT2"] = dependence.compute_countsignal(
-            metric_maps["map FT2 clusterized"]
+        component_table["countsigFT2"] = dependence.compute_countsignal(
+            stat_cl_maps=metric_maps["map FT2 clusterized"],
         )
 
     if "countsigFS0" in required_metrics:
         LGR.info("Counting significant voxels in S0 F-statistic maps")
-        comptable["countsigFS0"] = dependence.compute_countsignal(
-            metric_maps["map FS0 clusterized"]
+        component_table["countsigFS0"] = dependence.compute_countsignal(
+            stat_cl_maps=metric_maps["map FS0 clusterized"],
         )
 
     # Back to maps
     if "map beta T2 clusterized" in required_metrics:
         LGR.info("Thresholding optimal combination beta maps to match T2* F-statistic maps")
         metric_maps["map beta T2 clusterized"] = dependence.threshold_to_match(
-            metric_maps["map optcom betas"], comptable["countsigFT2"], mask, ref_img
+            maps=metric_maps["map optcom betas"],
+            n_sig_voxels=component_table["countsigFT2"],
+            mask_img=mask_img,
         )
 
     if "map beta S0 clusterized" in required_metrics:
         LGR.info("Thresholding optimal combination beta maps to match S0 F-statistic maps")
         metric_maps["map beta S0 clusterized"] = dependence.threshold_to_match(
-            metric_maps["map optcom betas"], comptable["countsigFS0"], mask, ref_img
+            maps=metric_maps["map optcom betas"],
+            n_sig_voxels=component_table["countsigFS0"],
+            mask_img=mask_img,
         )
 
     # Dependence metrics
     if ("kappa" in required_metrics) or ("rho" in required_metrics):
         LGR.info("Calculating kappa and rho")
-        comptable["kappa"], comptable["rho"] = dependence.calculate_dependence_metrics(
+        component_table["kappa"], component_table["rho"] = dependence.calculate_dependence_metrics(
             f_t2_maps=metric_maps["map FT2"],
             f_s0_maps=metric_maps["map FS0"],
-            z_maps=metric_maps["map Z"],
+            z_maps=metric_maps["map weight"],
         )
 
     # Generic metrics
     if "variance explained" in required_metrics:
         LGR.info("Calculating variance explained")
-        comptable["variance explained"] = dependence.calculate_varex(
-            metric_maps["map optcom betas"]
+        component_table["variance explained"] = dependence.calculate_varex(
+            component_maps=metric_maps["map optcom betas"],
         )
 
     if "normalized variance explained" in required_metrics:
         LGR.info("Calculating normalized variance explained")
-        comptable["normalized variance explained"] = dependence.calculate_varex_norm(
-            metric_maps["map weight"]
+        component_table["normalized variance explained"] = dependence.calculate_varex(
+            component_maps=metric_maps["map weight"],
+        )
+
+    if "marginal R-squared" in required_metrics:
+        LGR.info("Calculating marginal R-squared")
+        component_table["marginal R-squared"] = dependence.calculate_marginal_r2(
+            data_optcom=data_optcom,
+            mixing=mixing,
+        )
+
+    if "semi-partial R-squared" in required_metrics:
+        LGR.info("Calculating semi-partial R-squared")
+        component_table["semi-partial R-squared"] = dependence.calculate_semipartial_r2(
+            data_optcom=data_optcom,
+            mixing=mixing,
+        )
+
+    if "partial R-squared" in required_metrics:
+        LGR.info("Calculating partial R-squared")
+        total_r2 = dependence.calculate_total_r2(data_optcom=data_optcom, mixing=mixing)
+        component_table["partial R-squared"] = dependence.calculate_partial_r2(
+            semipartial_r2=component_table["semi-partial R-squared"],
+            total_r2=total_r2,
         )
 
     # Spatial metrics
     if "dice_FT2" in required_metrics:
         LGR.info(
-            "Calculating DSI between thresholded T2* F-statistic and "
-            "optimal combination beta maps"
+            "Calculating DSI between thresholded T2* F-statistic and optimal combination beta maps"
         )
-        comptable["dice_FT2"] = dependence.compute_dice(
-            metric_maps["map beta T2 clusterized"],
-            metric_maps["map FT2 clusterized"],
+        component_table["dice_FT2"] = dependence.compute_dice(
+            clmaps1=metric_maps["map beta T2 clusterized"],
+            clmaps2=metric_maps["map FT2 clusterized"],
             axis=0,
         )
 
@@ -255,48 +362,46 @@ def generate_metrics(
             "Calculating DSI between thresholded S0 F-statistic and "
             "optimal combination beta maps"
         )
-        comptable["dice_FS0"] = dependence.compute_dice(
-            metric_maps["map beta S0 clusterized"],
-            metric_maps["map FS0 clusterized"],
+        component_table["dice_FS0"] = dependence.compute_dice(
+            clmaps1=metric_maps["map beta S0 clusterized"],
+            clmaps2=metric_maps["map FS0 clusterized"],
             axis=0,
         )
 
     if "signal-noise_t" in required_metrics:
         LGR.info("Calculating signal-noise t-statistics")
         RepLGR.info(
-            "A t-test was performed between the distributions of T2*-model "
-            "F-statistics associated with clusters (i.e., signal) and "
-            "non-cluster voxels (i.e., noise) to generate a t-statistic "
-            "(metric signal-noise_z) and p-value (metric signal-noise_p) "
-            "measuring relative association of the component to signal "
-            "over noise."
+            "A t-test was performed between the distributions of T2*-model F-statistics "
+            "associated with clusters (i.e., signal) and non-cluster voxels (i.e., noise) to "
+            "generate a t-statistic (metric signal-noise_z) and p-value (metric signal-noise_p) "
+            "measuring relative association of the component to signal over noise."
         )
         (
-            comptable["signal-noise_t"],
-            comptable["signal-noise_p"],
+            component_table["signal-noise_t"],
+            component_table["signal-noise_p"],
         ) = dependence.compute_signal_minus_noise_t(
-            z_maps=metric_maps["map Z"],
-            z_clmaps=metric_maps["map Z clusterized"],
+            z_maps=metric_maps["map weight"],
+            z_clmaps=metric_maps["map weight clusterized"],
             f_t2_maps=metric_maps["map FT2"],
+            proportion_threshold=proportion_threshold,
         )
 
     if "signal-noise_z" in required_metrics:
         LGR.info("Calculating signal-noise z-statistics")
         RepLGR.info(
-            "A t-test was performed between the distributions of T2*-model "
-            "F-statistics associated with clusters (i.e., signal) and "
-            "non-cluster voxels (i.e., noise) to generate a z-statistic "
-            "(metric signal-noise_z) and p-value (metric signal-noise_p) "
-            "measuring relative association of the component to signal "
-            "over noise."
+            "A z-test was performed between the distributions of T2*-model F-statistics "
+            "associated with clusters (i.e., signal) and non-cluster voxels (i.e., noise) to "
+            "generate a z-statistic (metric signal-noise_z) and p-value (metric signal-noise_p) "
+            "measuring relative association of the component to signal over noise."
         )
         (
-            comptable["signal-noise_z"],
-            comptable["signal-noise_p"],
+            component_table["signal-noise_z"],
+            component_table["signal-noise_p"],
         ) = dependence.compute_signal_minus_noise_z(
-            Z_maps=metric_maps["map Z"],
-            Z_clmaps=metric_maps["map Z clusterized"],
-            F_T2_maps=metric_maps["map FT2"],
+            z_maps=metric_maps["map weight"],
+            z_clmaps=metric_maps["map weight clusterized"],
+            f_t2_maps=metric_maps["map FT2"],
+            proportion_threshold=proportion_threshold,
         )
 
     if "countnoise" in required_metrics:
@@ -305,27 +410,67 @@ def generate_metrics(
             "The number of significant voxels not from clusters was "
             "calculated for each component."
         )
-        comptable["countnoise"] = dependence.compute_countnoise(
-            metric_maps["map Z"], metric_maps["map Z clusterized"]
+        component_table["countnoise"] = dependence.compute_countnoise(
+            stat_maps=metric_maps["map weight"],
+            stat_cl_maps=metric_maps["map weight clusterized"],
+            proportion_threshold=proportion_threshold,
         )
 
     # Composite metrics
     if "d_table_score" in required_metrics:
         LGR.info("Calculating decision table score")
-        comptable["d_table_score"] = dependence.generate_decision_table_score(
-            comptable["kappa"],
-            comptable["dice_FT2"],
-            comptable["signal-noise_t"],
-            comptable["countnoise"],
-            comptable["countsigFT2"],
+        component_table["d_table_score"] = dependence.generate_decision_table_score(
+            descending=[
+                component_table["kappa"].values,
+                component_table["dice_FT2"].values,
+                component_table["signal-noise_t"].values,
+                component_table["countsigFT2"].values,
+            ],
+            ascending=[
+                component_table["countnoise"].values,
+            ],
         )
 
+    if "kappa_rho_difference" in required_metrics:
+        LGR.info("Calculating kappa-rho difference")
+        component_table["kappa_rho_difference"] = dependence.compute_kappa_rho_difference(
+            kappa=component_table["kappa"],
+            rho=component_table["rho"],
+        )
+
+    # AROMA-derived frequency metric
+    if "HFC" in required_metrics:
+        if tr is None:
+            raise ValueError("tr must be provided to compute the HFC metric.")
+        LGR.info("Calculating high-frequency content (HFC)")
+        component_table["HFC"] = calculate_hfc(mixing=mixing, tr=tr, sample_mask=sample_mask)
+
+    # External regressor-based metrics
+    if external_regressors is not None and external_regressor_config is not None:
+        # external_regressor_names = external_regressors.columns.tolist()
+        for config_idx in range(len(external_regressor_config)):
+            LGR.info(
+                "Calculating external regressor fits. "
+                f"{external_regressor_config[config_idx]['info']}"
+            )
+            RepLGR.info({external_regressor_config[config_idx]["report"]})
+
+        component_table = external.fit_regressors(
+            component_table,
+            external_regressors,
+            external_regressor_config,
+            mixing,
+            seed=seed,
+            sample_mask=sample_mask,
+            tr=tr,
+        )
     # Write verbose metrics if needed
     if io_generator.verbose:
         write_betas = "map echo betas" in metric_maps
         write_t2s0 = "map predicted T2" in metric_maps
         if write_betas:
             betas = metric_maps["map echo betas"]
+
         if write_t2s0:
             pred_t2_maps = metric_maps["map predicted T2"]
             pred_s0_maps = metric_maps["map predicted S0"]
@@ -334,24 +479,27 @@ def generate_metrics(
             if write_betas:
                 echo_betas = betas[:, i_echo, :]
                 io_generator.save_file(
-                    utils.unmask(echo_betas, mask),
-                    "echo weight " + label + " map split img",
+                    echo_betas,
+                    f"echo weight {label} map split img",
                     echo=(i_echo + 1),
+                    mask=mask_img,
                 )
 
             if write_t2s0:
                 echo_pred_t2_maps = pred_t2_maps[:, i_echo, :]
                 io_generator.save_file(
-                    utils.unmask(echo_pred_t2_maps, mask),
-                    "echo T2 " + label + " split img",
+                    echo_pred_t2_maps,
+                    f"echo T2 {label} split img",
                     echo=(i_echo + 1),
+                    mask=mask_img,
                 )
 
                 echo_pred_s0_maps = pred_s0_maps[:, i_echo, :]
                 io_generator.save_file(
-                    utils.unmask(echo_pred_s0_maps, mask),
-                    "echo S0 " + label + " split img",
+                    echo_pred_s0_maps,
+                    f"echo S0 {label} split img",
                     echo=(i_echo + 1),
+                    mask=mask_img,
                 )
 
     # Reorder component table columns based on previous tedana versions
@@ -364,244 +512,77 @@ def generate_metrics(
         "variance explained",
         "normalized variance explained",
         "estimated normalized variance explained",
+        "marginal R-squared",
+        "partial R-squared",
+        "semi-partial R-squared",
         "countsigFT2",
         "countsigFS0",
         "dice_FT2",
         "dice_FS0",
         "countnoise",
         "signal-noise_t",
+        "signal-noise_z",
         "signal-noise_p",
         "d_table_score",
-        "kappa ratio",
+        "kappa_rho_difference",
+        "varex kappa ratio",
         "d_table_score_scrub",
+        "HFC",
+        "max_rp_corr",
+        "external fit",
         "classification",
         "rationale",
     )
-    first_columns = [col for col in preferred_order if col in comptable.columns]
-    other_columns = [col for col in comptable.columns if col not in preferred_order]
-    comptable = comptable[first_columns + other_columns]
+    first_columns = [col for col in preferred_order if col in component_table.columns]
+    other_columns = [col for col in component_table.columns if col not in preferred_order]
+    component_table = component_table[first_columns + other_columns]
 
-    return comptable
+    return component_table, mixing
 
 
-def get_metadata(comptable):
-    """Fill in metric metadata for a given comptable.
+def get_metadata(component_table: pd.DataFrame) -> Dict:
+    """Fill in metric metadata for a given component_table.
 
     Parameters
     ----------
-    comptable : pandas.DataFrame
+    component_table : pandas.DataFrame
         The component table for this workflow
 
     Returns
     -------
-    A dict containing the metadata for each column in the comptable for
-    which we have a metadata description, plus the "Component" metadata
-    description (always).
+    metric_metadata : dict
+        The metadata for each column in the component_table for which we have a metadata
+        description, plus the "Component" metadata description (always).
+
+    Notes
+    -----
+    The descriptions are stored in ``resources/config/metric_metadata.yml``.
+    When adding a new metric, describe it in that file.
     """
-    metric_metadata = {}
-    if "kappa" in comptable:
-        metric_metadata["kappa"] = {
-            "LongName": "Kappa",
-            "Description": (
-                "A pseudo-F-statistic indicating TE-dependence of the "
-                "component. This metric is calculated by computing fit to "
-                "the TE-dependence model at each voxel, and then "
-                "performing a weighted average based on the voxel-wise "
-                "weights of the component."
-            ),
-            "Units": "arbitrary",
-        }
-    if "rho" in comptable:
-        metric_metadata["rho"] = {
-            "LongName": "Rho",
-            "Description": (
-                "A pseudo-F-statistic indicating TE-independence of the "
-                "component. This metric is calculated by computing fit to "
-                "the TE-independence model at each voxel, and then "
-                "performing a weighted average based on the voxel-wise "
-                "weights of the component."
-            ),
-            "Units": "arbitrary",
-        }
-    if "variance explained" in comptable:
-        metric_metadata["variance explained"] = {
-            "LongName": "Variance explained",
-            "Description": (
-                "Variance explained in the optimally combined data of "
-                "each component. On a scale from 0 to 100."
-            ),
-            "Units": "arbitrary",
-        }
-    if "normalized variance explained" in comptable:
-        metric_metadata["normalized variance explained"] = {
-            "LongName": "Normalized variance explained",
-            "Description": (
-                "Normalized variance explained in the optimally combined "
-                "data of each component."
-                "On a scale from 0 to 1."
-            ),
-            "Units": "arbitrary",
-        }
-    if "countsigFT2" in comptable:
-        metric_metadata["countsigFT2"] = {
-            "LongName": "T2 model F-statistic map significant voxel count",
-            "Description": (
-                "Number of significant voxels from the cluster-extent "
-                "thresholded T2 model F-statistic map for each component."
-            ),
-            "Units": "voxel",
-        }
-    if "countsigFS0" in comptable:
-        metric_metadata["countsigFS0"] = {
-            "LongName": "S0 model F-statistic map significant voxel count",
-            "Description": (
-                "Number of significant voxels from the cluster-extent "
-                "thresholded S0 model F-statistic map for each component."
-            ),
-            "Units": "voxel",
-        }
-    if "dice_FT2" in comptable:
-        metric_metadata["dice_FT2"] = {
-            "LongName": "T2 model beta map-F-statistic map Dice similarity index",
-            "Description": (
-                "Dice value of cluster-extent thresholded maps of "
-                "T2-model betas and F-statistics."
-            ),
-            "Units": "arbitrary",
-        }
-    if "dice_FS0" in comptable:
-        metric_metadata["dice_FS0"] = {
-            "LongName": ("S0 model beta map-F-statistic map Dice similarity index"),
-            "Description": (
-                "Dice value of cluster-extent thresholded maps of "
-                "S0-model betas and F-statistics."
-            ),
-            "Units": "arbitrary",
-        }
-    if "countnoise" in comptable:
-        metric_metadata["countnoise"] = {
-            "LongName": "Noise voxel count",
-            "Description": (
-                "Number of 'noise' voxels (voxels highly weighted for "
-                "component, but not from clusters) from each component."
-            ),
-            "Units": "voxel",
-        }
-    if "signal-noise_t" in comptable:
-        metric_metadata["signal-noise_t"] = {
-            "LongName": "Signal > noise t-statistic",
-            "Description": (
-                "T-statistic for two-sample t-test of F-statistics from "
-                "'signal' voxels (voxels in clusters) against 'noise' "
-                "voxels (voxels not in clusters) for T2 model."
-            ),
-            "Units": "arbitrary",
-        }
-    if "signal-noise_p" in comptable:
-        metric_metadata["signal-noise_p"] = {
-            "LongName": "Signal > noise p-value",
-            "Description": (
-                "P-value for two-sample t-test of F-statistics from "
-                "'signal' voxels (voxels in clusters) against 'noise' "
-                "voxels (voxels not in clusters) for T2 model."
-            ),
-            "Units": "arbitrary",
-        }
-    if "d_table_score" in comptable:
-        metric_metadata["d_table_score"] = {
-            "LongName": "Decision table score",
-            "Description": (
-                "Summary score compiled from five metrics, with smaller "
-                "values (i.e., higher ranks) indicating more BOLD "
-                "dependence and less noise."
-            ),
-            "Units": "arbitrary",
-        }
-    if "original_classification" in comptable:
-        metric_metadata["original_classification"] = {
-            "LongName": "Original classification",
-            "Description": ("Classification from the original decision tree."),
-            "Levels": {
-                "accepted": ("A BOLD-like component included in denoised and high-Kappa data."),
-                "rejected": ("A non-BOLD component excluded from denoised and high-Kappa data."),
-                "ignored": (
-                    "A low-variance component included in denoised, "
-                    "but excluded from high-Kappa data."
-                ),
-            },
-        }
+    # Load descriptions of all of the static (i.e., not user-named) columns
+    config = op.join(utils.get_resource_path(), "config", "metric_metadata.yml")
+    config = io.load_yaml(config)
 
-    if "classification" in comptable:
-        metric_metadata["classification"] = {
-            "LongName": "Component classification",
-            "Description": ("Classification from the manual classification procedure."),
-            "Levels": {
-                "accepted": ("A BOLD-like component included in denoised and high-Kappa data."),
-                "rejected": ("A non-BOLD component excluded from denoised and high-Kappa data."),
-                "ignored": (
-                    "A low-variance component included in denoised, "
-                    "but excluded from high-Kappa data."
-                ),
-            },
-        }
-    if "classification_tags" in comptable:
-        metric_metadata["classification_tags"] = {
-            "LongName": "Component classification tags",
-            "Description": (
-                "A single tag or a comma separated list of tags to describe why a component"
-                " received its classification"
-            ),
-        }
-    if "rationale" in comptable:
-        metric_metadata["rationale"] = {
-            "LongName": "Rationale for component classification",
-            "Description": (
-                "The reason for the original classification. "
-                "This column label was replaced with classification_tags in late 2022"
-            ),
-        }
-    if "kappa ratio" in comptable:
-        metric_metadata["kappa ratio"] = {
-            "LongName": "Kappa ratio",
-            "Description": (
-                "Ratio score calculated by dividing range of kappa "
-                "values by range of variance explained values."
-            ),
-            "Units": "arbitrary",
-        }
-    if "d_table_score_scrub" in comptable:
-        metric_metadata["d_table_score_scrub"] = {
-            "LongName": "Updated decision table score",
-            "Description": (
-                "Summary score compiled from five metrics and computed "
-                "from a subset of components, with smaller values "
-                "(i.e., higher ranks) indicating more BOLD dependence "
-                "and less noise."
-            ),
-            "Units": "arbitrary",
-        }
-    if "optimal sign" in comptable:
-        metric_metadata["optimal sign"] = {
-            "LongName": "Optimal component sign",
-            "Description": (
-                "Optimal sign determined based on skew direction of component parameter estimates "
-                "across the brain. In cases where components were left-skewed (-1), the component "
-                "time series is flipped prior to metric calculation."
-            ),
-            "Levels": {
-                1: "Component is not flipped prior to metric calculation.",
-                -1: "Component is flipped prior to metric calculation.",
-            },
-        }
+    # There are always components in the component_table, definitionally
+    component_metadata = config.pop("Component")
 
-    # There are always components in the comptable, definitionally
-    metric_metadata["Component"] = {
-        "LongName": "Component identifier",
-        "Description": (
-            "The unique identifier of each component. "
-            "This identifier matches column names in the mixing matrix "
-            "TSV file."
-        ),
+    metric_metadata = {
+        column: metadata for column, metadata in config.items() if column in component_table
     }
+
+    # Add metadata for external regressor correlation columns
+    for col in component_table.columns:
+        if col.startswith("external regressor correlation "):
+            regressor_name = col.replace("external regressor correlation ", "")
+            metric_metadata[col] = {
+                "LongName": f"External regressor correlation ({regressor_name})",
+                "Description": (
+                    f"Pearson correlation coefficient between the component time series "
+                    f"and the external regressor '{regressor_name}'."
+                ),
+                "Units": "Pearson correlation coefficient",
+            }
+
+    metric_metadata["Component"] = component_metadata
 
     return metric_metadata

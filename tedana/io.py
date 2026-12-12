@@ -13,14 +13,23 @@ from copy import deepcopy
 from string import Formatter
 from typing import List
 
-import nibabel as nib
+import nibabel as nb
 import numpy as np
 import pandas as pd
-from nilearn._utils import check_niimg
-from nilearn.image import new_img_like
+import requests
+import yaml
+from nilearn import __version__ as nilearn_version
+from nilearn import masking
+from packaging.version import Version
+from scipy import stats
 
 from tedana import utils
-from tedana.stats import computefeats2, get_coeffs
+from tedana.stats import get_coeffs
+
+if Version(nilearn_version) >= Version("0.13.0"):
+    from nilearn.image import check_niimg
+else:
+    from nilearn._utils.niimg_conversions import check_niimg
 
 LGR = logging.getLogger("GENERAL")
 RepLGR = logging.getLogger("REPORT")
@@ -130,6 +139,7 @@ class OutputGenerator:
 
         self.config = cfg
         self.reference_img = check_niimg(reference_img)
+        self.mask = None
         self.convention = convention
         self.out_dir = op.abspath(out_dir)
         self.figures_dir = op.join(out_dir, "figures")
@@ -143,9 +153,9 @@ class OutputGenerator:
             del old_registry["root"]
             for k, v in old_registry.items():
                 if isinstance(v, list):
-                    self.registry[k] = [op.join(rel_root, vv) for vv in v]
+                    self.registry[k] = [op.normpath(op.join(rel_root, vv)) for vv in v]
                 else:
-                    self.registry[k] = op.join(rel_root, v)
+                    self.registry[k] = op.normpath(op.join(rel_root, v))
 
         if not op.isdir(self.out_dir):
             LGR.info(f"Generating output directory: {self.out_dir}")
@@ -154,6 +164,14 @@ class OutputGenerator:
         if not op.isdir(self.figures_dir) and make_figures:
             LGR.info(f"Generating figures directory: {self.figures_dir}")
             os.mkdir(self.figures_dir)
+
+        # Remove files that are appended to instead of overwritten.
+        if overwrite:
+            files_to_remove = ["confounds tsv"]
+            for file_ in files_to_remove:
+                filepath = self.get_name(file_)
+                if op.exists(filepath):
+                    os.remove(filepath)
 
     def _determine_extension(self, description, name):
         """Infer the extension for a file based on its description.
@@ -197,6 +215,18 @@ class OutputGenerator:
         """
         self.registry["input img"] = [op.relpath(name, start=self.out_dir) for name in names]
 
+    def register_mask(self, mask):
+        """Register mask image.
+
+        Parameters
+        ----------
+        mask : img_like
+            The mask image to register.
+        """
+        if isinstance(mask, str):
+            mask = _convert_to_nifti1(nb.load(mask), max_dim=3)
+        self.mask = mask
+
     def get_name(self, description, **kwargs):
         """Generate a file full path to simplify file output.
 
@@ -225,15 +255,9 @@ class OutputGenerator:
         extension = self._determine_extension(description, name)
 
         name_variables = get_fields(name)
-        for key, value in kwargs.items():
-            if key not in name_variables:
-                raise ValueError(
-                    f"Argument {key} passed but has no match in format "
-                    f"string. Available format variables: "
-                    f"{name_variables} from {kwargs} and {name}."
-                )
+        name_kwargs = {k: v for k, v in kwargs.items() if k in name_variables}
 
-        name = name.format(**kwargs)
+        name = name.format(**name_kwargs)
         name = op.join(self.out_dir, self.prefix + name + extension)
         return name
 
@@ -262,7 +286,7 @@ class OutputGenerator:
             )
 
         if description.endswith("img"):
-            self.save_img(data, name)
+            self.save_img(data, name, mask=kwargs.get("mask", None))
         elif description.endswith("json"):
             prepped = prep_data_for_json(data)
             self.save_json(prepped, name)
@@ -275,26 +299,47 @@ class OutputGenerator:
 
         return name
 
-    def save_img(self, data, name):
+    def save_img(self, data, name, mask=None):
         """Save image data to a nifti file.
 
         Parameters
         ----------
-        data : img_like
+        data : nibabel.Nifti1Image or (Mb,) array_like or (Mb x T) array_like
+            Data to save to a file.
+            If this is img_like then it is treated as unmasked data.
+            If this is array_like, it will be expanded to a 3D volume using the mask in the
+            io_generator or the provided mask.
             Data to save to a file.
         name : str
             Full file path for output file.
+        mask : (Mb,) array_like
+            A boolean array with the same number of True values as values in the only or
+            second dimension of data.
+            Used to expand data into a 3D volume for saving.
 
         Notes
         -----
         Will coerce 64-bit float and int arrays into 32-bit arrays.
         """
         data_type = type(data)
-        if isinstance(data, nib.nifti1.Nifti1Image):
+        if isinstance(data, nb.nifti1.Nifti1Image):
             data.to_filename(name)
             return
         elif not isinstance(data, np.ndarray):
             raise TypeError(f"Data supplied must of type np.ndarray, not {data_type}.")
+
+        if isinstance(mask, np.ndarray):
+            if mask.ndim != 1:
+                raise ValueError("Mask must be 1D")
+            if mask.sum() != data.shape[0]:
+                raise ValueError(
+                    f"Mask must have the same number of True values {mask.sum()} as "
+                    f"data has rows {data.shape[0]}."
+                )
+            mask = masking.unmask(mask, self.mask)
+
+        elif mask is None:
+            mask = self.mask
 
         if data.ndim not in (1, 2):
             raise TypeError(f"Data must have number of dimensions in (1, 2), not {data.ndim}")
@@ -308,7 +353,14 @@ class OutputGenerator:
             data = np.float32(data)
 
         # Make new img and save
-        img = new_nii_like(self.reference_img, data)
+        img = masking.unmask(data.T, mask)
+        if img.ndim == 4:
+            # Only set the TR for 4D images.
+            zooms = self.reference_img.header.get_zooms()
+            if len(zooms) == 3:
+                zooms = zooms + (1.0,)
+            img.header.set_zooms(zooms)
+
         img.to_filename(name)
 
     def save_json(self, data, name):
@@ -343,8 +395,88 @@ class OutputGenerator:
             raise TypeError(f"data must be pd.Data, not type {data_type}.")
 
         # Replace blanks with numpy NaN
-        deblanked = data.replace("", np.nan)
+        deblanked = data.replace("", np.nan).infer_objects(copy=False)
         deblanked.to_csv(name, sep="\t", lineterminator="\n", na_rep="n/a", index=False)
+
+    def remove_stale_file(self, description):
+        """Remove a file that an earlier run wrote, but that does not apply to this run.
+
+        Parameters
+        ----------
+        description : str
+            Description of the file, used to determine the appropriate filename from
+            ``self.config``.
+
+        Raises
+        ------
+        RuntimeError
+            If the file exists and overwriting is not allowed.
+        """
+        name = self.get_name(description)
+        if not op.exists(name):
+            return
+
+        if not self.overwrite:
+            raise RuntimeError(
+                f"File {name} exists from an earlier run, but does not apply to this run. "
+                "In order to allow it to be removed, please use the --overwrite option in the "
+                "command line or the overwrite parameter in the Python API."
+            )
+
+        LGR.info(f"Removing file from an earlier run: {name}")
+        os.remove(name)
+
+    def add_df_to_file(self, data, description, **kwargs):
+        """Add a DataFrame to a tsv file, which may or may not exist.
+
+        Parameters
+        ----------
+        data : dict or img_like or pandas.DataFrame
+            Data to save to file.
+        description : str
+            Description of the data, used to determine the appropriate filename from
+            ``self.config``.
+
+        Returns
+        -------
+        name : str
+            The full file path of the saved file.
+        """
+        name = self.get_name(description, **kwargs)
+        if op.isfile(name):
+            old_data = pd.read_table(name)
+            data = pd.concat([old_data, data], axis=1, ignore_index=False)
+
+        self.save_tsv(data, name)
+
+        return name
+
+    def add_dict_to_file(self, data, description, **kwargs):
+        """Add dictionary data to a JSON file, which may or may not exist.
+
+        Parameters
+        ----------
+        data : dict
+            Data to merge into the file.
+        description : str
+            Description of the data, used to determine the appropriate filename from
+            ``self.config``.
+
+        Returns
+        -------
+        name : str
+            The full file path of the saved file.
+        """
+        name = self.get_name(description, **kwargs)
+        if op.isfile(name):
+            old_data = load_json(name)
+            old_data.update(data)
+            data = old_data
+
+        prepped = prep_data_for_json(data)
+        self.save_json(prepped, name)
+
+        return name
 
     def save_self(self):
         """Save the registry to a json file.
@@ -364,7 +496,7 @@ class InputHarvester:
     loaders = {
         "json": lambda f: load_json(f),
         "tsv": lambda f: pd.read_csv(f, delimiter="\t"),
-        "img": lambda f: nib.load(f),
+        "img": lambda f: _convert_to_nifti1(nb.load(f)),
     }
 
     def __init__(self, path):
@@ -381,7 +513,10 @@ class InputHarvester:
             Description of the file to get the path for.
         """
         if description in self._registry.keys():
-            return op.join(self._base_dir, self._registry[description])
+            if isinstance(self._registry[description], list):
+                return [op.join(self._base_dir, f) for f in self._registry[description]]
+            else:
+                return op.join(self._base_dir, self._registry[description])
         else:
             return None
 
@@ -396,7 +531,10 @@ class InputHarvester:
         """
         for ftype, loader in InputHarvester.loaders.items():
             if ftype in description:
-                return loader(self.get_file_path(description))
+                if isinstance(self.get_file_path(description), list):
+                    return [loader(f) for f in self.get_file_path(description)]
+                else:
+                    return loader(self.get_file_path(description))
 
     @property
     def registry(self):
@@ -463,6 +601,79 @@ def load_json(path: str) -> dict:
     return data
 
 
+def load_yaml(path: str) -> dict:
+    """Load a YAML file from path.
+
+    Parameters
+    ----------
+    path : str
+        The path to the YAML file to load
+
+    Returns
+    -------
+    data : dict
+        A dictionary representation of the YAML data.
+
+    Raises
+    ------
+    FileNotFoundError if the file does not exist
+    IsADirectoryError if the path is a directory instead of a file
+    ValueError if the file is not valid YAML
+    """
+    with open(path, encoding="utf-8") as f:
+        try:
+            data = yaml.safe_load(f)
+        except yaml.YAMLError as e:
+            raise ValueError(f"File {path} is not a valid YAML.") from e
+    return data
+
+
+def download_json(tree: str, out_dir: str) -> str:
+    """Download a json file from figshare unless the file already exists.
+
+    Parameters
+    ----------
+    tree : str
+        The name of the tree to download
+    out_dir : str
+        The directory where the json file will be saved
+
+    Returns
+    -------
+    save_path : str
+        The filepath of the downloaded decision tree.
+    """
+    base_url = "https://api.figshare.com/v2"
+    item_id = 25251433
+
+    fname = tree + ".json" if not tree.endswith(".json") else tree
+    save_path = op.join(out_dir, fname)
+
+    if op.isfile(save_path):
+        return save_path
+
+    try:
+        r = requests.get(f"{base_url}/articles/{item_id}")
+        r.raise_for_status()
+        metadata = r.json()
+
+        file_info = next((f for f in metadata["files"] if f["name"] == fname.lower()), None)
+
+        if not file_info:
+            return
+
+        download_r = requests.get(file_info["download_url"])
+        download_r.raise_for_status()
+
+        with open(save_path, "wb") as f:
+            f.write(download_r.content)
+        LGR.info(f"Tree {tree} downloaded from figshare to {save_path}")
+        return save_path
+
+    except requests.RequestException as e:
+        LGR.error(f"Cannot connect to figshare: {e}")
+
+
 def add_decomp_prefix(comp_num, prefix, max_value):
     """Create component name with leading zeros matching number of components.
 
@@ -489,62 +700,90 @@ def add_decomp_prefix(comp_num, prefix, max_value):
     return comp_name
 
 
-def denoise_ts(data, mmix, mask, comptable):
+def denoise_ts(data, mixing, mask, component_table, sample_mask=None):
     """Apply component classifications to data for denoising.
 
     Parameters
     ----------
-    data : (S x T) array_like
+    data : (Mb x T) array_like
         Input time series
-    mmix : (C x T) array_like
+    mixing : (C x T) array_like
         Mixing matrix for converting input data to component space, where `C`
         is components and `T` is the same as in `data`
-    mask : (S,) array_like
+    mask : (Mb,) array_like
         Boolean mask array
-    comptable : (C x X) :obj:`pandas.DataFrame`
+    component_table : (C x X) :obj:`pandas.DataFrame`
         Component metric table. One row for each component, with a column for
         each metric. Requires at least one column: "classification".
+    sample_mask : (T,) array_like of bool or None, optional
+        Temporal censoring mask (True = retained). If given, the voxel means and
+        the component coefficients are estimated from retained volumes only, and
+        then applied to every volume. If None, all volumes are used. Default is None.
 
     Returns
     -------
-    dnts : (S x T) array_like
+    dnts : (Mb x T) array_like
         Denoised data (i.e., data with rejected components removed).
-    hikts : (S x T) array_like
+    hikts : (Mb x T) array_like
         High-Kappa data (i.e., data composed only of accepted components).
-    lowkts : (S x T) array_like
+    lowkts : (Mb x T) array_like
         Low-Kappa data (i.e., data composed only of rejected components).
     """
-    acc = comptable[comptable.classification == "accepted"].index.values
-    rej = comptable[comptable.classification == "rejected"].index.values
+    if mask.dtype != bool:
+        raise ValueError("Mask must be a boolean array")
+
+    acc = component_table[component_table.classification == "accepted"].index.values
+    rej = component_table[component_table.classification == "rejected"].index.values
 
     # mask and de-mean data
     mdata = data[mask]
-    dmdata = mdata.T - mdata.T.mean(axis=0)
+    if sample_mask is None:
+        dmdata = mdata.T - mdata.T.mean(axis=0)
 
-    # get variance explained by retained components
-    betas = get_coeffs(dmdata.T, mmix, mask=None)
-    varexpl = (1 - ((dmdata.T - betas.dot(mmix.T)) ** 2.0).sum() / (dmdata**2.0).sum()) * 100
+        # get variance explained by retained components
+        betas = get_coeffs(dmdata.T, mixing)
+        varexpl = (1 - ((dmdata.T - betas.dot(mixing.T)) ** 2.0).sum() / (dmdata**2.0).sum()) * 100
+    else:
+        # Fit on retained volumes only; censored volumes cannot affect the coefficients
+        sample_mask = np.asarray(sample_mask, dtype=bool)
+        mdata_ret = mdata[:, sample_mask]
+        dmdata = mdata_ret.T - mdata_ret.T.mean(axis=0)
+        mixing_ret = mixing[sample_mask, :]
+        betas = get_coeffs(dmdata.T, mixing_ret)
+        varexpl = (
+            1 - ((dmdata.T - betas.dot(mixing_ret.T)) ** 2.0).sum() / (dmdata**2.0).sum()
+        ) * 100
+        LGR.info("Denoising coefficients were estimated from retained volumes only.")
+
     LGR.info(f"Variance explained by decomposition: {varexpl:.02f}%")
 
-    # create component-based data
-    hikts = utils.unmask(betas[:, acc].dot(mmix.T[acc, :]), mask)
-    lowkts = utils.unmask(betas[:, rej].dot(mmix.T[rej, :]), mask)
-    dnts = utils.unmask(data[mask] - lowkts[mask], mask)
+    # create component-based data (already in masked space)
+    hikts = utils.unmask(betas[:, acc].dot(mixing.T[acc, :]), mask)
+    lowkts = utils.unmask(betas[:, rej].dot(mixing.T[rej, :]), mask)
+    dnts = utils.unmask(mdata, mask) - lowkts
     return dnts, hikts, lowkts
 
 
 # File Writing Functions
-def write_split_ts(data, mmix, mask, comptable, io_generator, echo=0):
+def write_split_ts(
+    data,
+    mixing,
+    mask,
+    component_table,
+    io_generator,
+    echo=0,
+    sample_mask=None,
+):
     """Split `data` into denoised / noise / ignored time series and save to disk.
 
     Parameters
     ----------
-    data : (S x T) array_like
+    data : (Mb x T) array_like
         Input time series
-    mmix : (C x T) array_like
+    mixing : (C x T) array_like
         Mixing matrix for converting input data to component space, where `C`
         is components and `T` is the same as in `data`
-    mask : (S,) array_like
+    mask : (Mb,) array_like
         Boolean mask array
     io_generator : :obj:`tedana.io.OutputGenerator`
         Reference image to dictate how outputs are saved to disk
@@ -552,7 +791,11 @@ def write_split_ts(data, mmix, mask, comptable, io_generator, echo=0):
         Output directory.
     echo : :obj: `int`, optional
         Echo number to generate filenames, used by some verbose
-        functions. Default 0.
+        functions. Currently this is only not 0 when
+        io_generator.verbose==True. Default 0.
+    sample_mask : (T,) array_like of bool or None, optional
+        Temporal censoring mask (True = retained), passed to :func:`denoise_ts`.
+        Default is None.
 
     Returns
     -------
@@ -562,32 +805,54 @@ def write_split_ts(data, mmix, mask, comptable, io_generator, echo=0):
     Generated Files
     ---------------
 
-    ============================    ============================================
-    Filename                        Content
-    ============================    ============================================
-    [prefix]Accepted_bold.nii.gz    High-Kappa time series.
-    [prefix]Rejected_bold.nii.gz    Low-Kappa time series.
-    [prefix]Denoised_bold.nii.gz    Denoised time series.
-    ============================    ============================================
-    """
-    acc = comptable[comptable.classification == "accepted"].index.values
-    rej = comptable[comptable.classification == "rejected"].index.values
+    =====================================    ============================================
+    Filename                                 Content
+    =====================================    ============================================
+    desc-denoised_bold.nii.gz                Denoised time series.
 
-    dnts, hikts, lowkts = denoise_ts(data, mmix, mask, comptable)
+    if io_generator.verbose==True
+    desc-optcomAccepted_bold.nii.gz          High-Kappa time series.
+    desc-optcomRejected_bold.nii.gz          Low-Kappa time series.
+
+    if echo>0
+    echo-[echo]_desc-Accepted_bold.nii.gz    High-Kappa timeseries for echo
+                                             number ``echo``.
+    echo-[echo]_desc-Rejected_bold.nii.gz    Low-Kappa timeseries for echo
+                                             number ``echo``.
+    echo-[echo]_desc-Denoised_bold.nii.gz    Denoised timeseries for echo
+                                             number ``echo``.
+    =====================================    ============================================
+    """
+    acc = component_table[component_table.classification == "accepted"].index.values
+    rej = component_table[component_table.classification == "rejected"].index.values
+
+    dnts, hikts, lowkts = denoise_ts(
+        data,
+        mixing,
+        mask,
+        component_table,
+        sample_mask=sample_mask,
+    )
 
     if len(acc) != 0:
         if echo != 0:
+            # This outputs time series for a single echo
+            # In practice this only happens when verbose is true
+            # in io.writeresults_echoes. Neither this or the elif below
+            # are written out if verbose is not true
             fout = io_generator.save_file(hikts, "high kappa ts split img", echo=echo)
-        else:
+            LGR.info(f"Writing high-Kappa time series: {fout}")
+        elif io_generator.verbose:
             fout = io_generator.save_file(hikts, "high kappa ts img")
-        LGR.info(f"Writing high-Kappa time series: {fout}")
+            LGR.info(f"Writing high-Kappa time series: {fout}")
 
     if len(rej) != 0:
         if echo != 0:
             fout = io_generator.save_file(lowkts, "low kappa ts split img", echo=echo)
-        else:
+            LGR.info(f"Writing low-Kappa time series: {fout}")
+        elif io_generator.verbose:
             fout = io_generator.save_file(lowkts, "low kappa ts img")
-        LGR.info(f"Writing low-Kappa time series: {fout}")
+            LGR.info(f"Writing low-Kappa time series: {fout}")
 
     if echo != 0:
         fout = io_generator.save_file(dnts, "denoised ts split img", echo=echo)
@@ -597,24 +862,39 @@ def write_split_ts(data, mmix, mask, comptable, io_generator, echo=0):
     LGR.info(f"Writing denoised time series: {fout}")
 
 
-def writeresults(ts, mask, comptable, mmix, io_generator):
+def writeresults(
+    data_optcom,
+    mask,
+    component_table,
+    mixing,
+    io_generator,
+    mixing_orig=None,
+    sample_mask=None,
+):
     """Denoise `ts` and save all resulting files to disk.
 
     Parameters
     ----------
-    ts : (S x T) array_like
+    data_optcom : (Mb x T) array_like
         Time series to denoise and save to disk
-    mask : (S,) array_like
+    mask : (Mb,) array_like
         Boolean mask array
-    comptable : (C x X) :obj:`pandas.DataFrame`
+    component_table : (C x X) :obj:`pandas.DataFrame`
         Component metric table. One row for each component, with a column for
         each metric. Requires at least two columns: "component" and
         "classification".
-    mmix : (C x T) array_like
+    mixing : (T x C) array_like
         Mixing matrix for converting input data to component space, where `C`
         is components and `T` is the same as in `data`
-    ref_img : :obj:`str` or img_like
+    io_generator : :obj:`tedana.io.OutputGenerator`
         Reference image to dictate how outputs are saved to disk
+    mixing_orig : (T x C) array_like or None, optional
+        Non-orthogonalized mixing matrix.
+        If defined, it will be used for the component maps, but not for denoising.
+    sample_mask : (T,) array_like of bool or None, optional
+        Temporal censoring mask (True = retained). If given, all component maps and
+        denoising coefficients are estimated from retained volumes only, while the
+        denoised time series keep every volume. Default is None.
 
     See Also
     --------
@@ -623,55 +903,93 @@ def writeresults(ts, mask, comptable, mmix, io_generator):
     Generated Files
     ---------------
 
-    =========================================    =====================================
+    =========================================    ===============================================
     Filename                                     Content
-    =========================================    =====================================
-    desc-optcomAccepted_bold.nii.gz              High-Kappa time series.
-    desc-optcomRejected_bold.nii.gz              Low-Kappa time series.
-    desc-optcomDenoised_bold.nii.gz              Denoised time series.
-    desc-ICA_components.nii.gz                   Spatial component maps for all
-                                                 components.
-    desc-ICAAccepted_components.nii.gz           Spatial component maps for accepted
-                                                 components.
+    =========================================    ===============================================
+    desc-denoised_bold.nii.gz                    Denoised time series.
+    desc-optcomAccepted_bold.nii.gz              High-Kappa time series. (only with verbose)
+    desc-optcomRejected_bold.nii.gz              Low-Kappa time series. (only with verbose)
+    desc-ICA_components.nii.gz                   Spatial component maps for all components.
+    desc-ICA_stat-z_components.nii.gz            Z-normalized spatial component maps
+                                                 for all components.
+    desc-ICAAccepted_components.nii.gz           Spatial component maps for accepted components.
     desc-ICAAccepted_stat-z_components.nii.gz    Z-normalized spatial component maps
                                                  for accepted components.
-    =========================================    =====================================
+    desc-ICAOrth_components.nii.gz               Spatial component maps for all components from
+                                                 orthogonalized mixing matrix. Only created if
+                                                 tedort and verbose are enabled.
+    =========================================    ===============================================
     """
-    acc = comptable[comptable.classification == "accepted"].index.values
-    write_split_ts(ts, mmix, mask, comptable, io_generator)
+    acc = component_table[component_table.classification == "accepted"].index.values
+    write_split_ts(
+        data_optcom,
+        mixing,
+        mask,
+        component_table,
+        io_generator,
+        sample_mask=sample_mask,
+    )
 
-    ts_pes = get_coeffs(ts, mmix, mask)
+    if mixing_orig is not None:
+        mixing_for_denoising = mixing
+        mixing_for_components = mixing_orig
+    else:
+        mixing_for_denoising = mixing_for_components = mixing
+
+    # Component maps describe the retained volumes only
+    if sample_mask is not None:
+        sample_mask = np.asarray(sample_mask, dtype=bool)
+        data_optcom = data_optcom[:, sample_mask]
+        mixing_for_components = mixing_for_components[sample_mask, :]
+        mixing_for_denoising = mixing_for_denoising[sample_mask, :]
+
+    ts_pes = get_coeffs(data_optcom, mixing_for_components)
     fout = io_generator.save_file(ts_pes, "ICA components img")
     LGR.info(f"Writing full ICA coefficient feature set: {fout}")
+    if io_generator.verbose and (mixing_orig is not None):
+        ts_pes_orth = get_coeffs(data_optcom, mixing_for_denoising)
+        fout = io_generator.save_file(ts_pes_orth, "ICA orthogonalized components img")
+        LGR.info(f"Writing orthogonalized ICA coefficient feature set: {fout}")
+
+    data_optcom_z = stats.zscore(data_optcom[mask, :], axis=-1)
+    mixing_z = stats.zscore(mixing_for_components, axis=0)
+    betas_oc = get_coeffs(data_optcom_z, mixing_z)
+    fout = io_generator.save_file(betas_oc, "z-scored ICA components img", mask=mask)
+    del data_optcom_z, mixing_z
+    LGR.info(f"Writing Z-normalized spatial component maps: {fout}")
 
     if len(acc) != 0:
         fout = io_generator.save_file(ts_pes[:, acc], "ICA accepted components img")
         LGR.info(f"Writing denoised ICA coefficient feature set: {fout}")
 
-        # write feature versions of components
-        feats = computefeats2(split_ts(ts, mmix, mask, comptable)[0], mmix[:, acc], mask)
-        feats = utils.unmask(feats, mask)
-        fname = io_generator.save_file(feats, "z-scored ICA accepted components img")
-        LGR.info(f"Writing Z-normalized spatial component maps: {fname}")
+        fout = io_generator.save_file(
+            betas_oc[:, acc],
+            "z-scored ICA accepted components img",
+            mask=mask,
+        )
+        LGR.info(f"Writing Z-normalized spatial component maps: {fout}")
 
 
-def writeresults_echoes(catd, mmix, mask, comptable, io_generator):
+def writeresults_echoes(data_cat, mixing, mask, component_table, io_generator, sample_mask=None):
     """Save individually denoised echos to disk.
 
     Parameters
     ----------
-    catd : (S x E x T) array_like
-        Input data time series
-    mmix : (C x T) array_like
+    data_cat : (Mb x E x T) array_like
+        Input data time series, where `Mb` is samples in base mask, `E` is echos, and `T` is time.
+    mixing : (C x T) array_like
         Mixing matrix for converting input data to component space, where `C`
         is components and `T` is the same as in `data`
-    mask : (S,) array_like
-        Boolean mask array
-    comptable : (C x X) :obj:`pandas.DataFrame`
+    mask : (Mb,) array_like
+        Boolean mask array, where `Mb` is samples in base mask.
+    component_table : (C x X) :obj:`pandas.DataFrame`
         Component metric table. One row for each component, with a column for
         each metric. The index should be the component number.
     ref_img : :obj:`str` or img_like
         Reference image to dictate how outputs are saved to disk
+    sample_mask : (T,) array_like of bool or None, optional
+        Temporal censoring mask (True = retained). Each echo's coefficients are
+        estimated from retained volumes only. Default is None.
 
     See Also
     --------
@@ -691,130 +1009,47 @@ def writeresults_echoes(catd, mmix, mask, comptable, io_generator):
                                              number ``echo``.
     =====================================    ===================================
     """
-    for i_echo in range(catd.shape[1]):
+    for i_echo in range(data_cat.shape[1]):
         LGR.info(f"Writing Kappa-filtered echo #{i_echo + 1:01d} timeseries")
-        write_split_ts(catd[:, i_echo, :], mmix, mask, comptable, io_generator, echo=(i_echo + 1))
-
-
-# File Loading Functions
-def load_data(data, n_echos=None):
-    """Coerce input `data` files to required 3D array output.
-
-    Parameters
-    ----------
-    data : :obj:`list` of img_like, :obj:`list` of :obj:`str`, :obj:`str`, or img_like
-        A list of echo-wise img objects or paths to files.
-        Single img objects or filenames are allowed as well, to support z-concatenated data.
-    n_echos : :obj:`int`, optional
-        Number of echos in provided data array. Only necessary if `data` is a single,
-        z-concatenated file. Default: None
-
-    Returns
-    -------
-    fdata : (S x E x T) :obj:`numpy.ndarray`
-        Output data where `S` is samples, `E` is echos, and `T` is time.
-    ref_img : img_like
-        Reference image object for saving output files.
-    """
-    if n_echos is None and (isinstance(data, str) or len(data) == 1):
-        raise ValueError(
-            "Number of echos must be specified when a single z-concatenated file is supplied."
+        write_split_ts(
+            data_cat[:, i_echo, :],
+            mixing,
+            mask,
+            component_table,
+            io_generator,
+            echo=(i_echo + 1),
+            sample_mask=sample_mask,
         )
-
-    if not isinstance(data, (list, str, nib.spatialimages.SpatialImage)):
-        raise TypeError(f"Unsupported type: {type(data)}")
-    elif isinstance(data, list):
-        for item in data:
-            if not isinstance(item, (str, nib.spatialimages.SpatialImage)):
-                raise TypeError(f"Unsupported type: {type(item)}")
-
-        if len(data) == 1:  # a z-concatenated file was provided
-            data = data[0]
-        elif len(data) == 2:  # inviable -- need more than 2 echos
-            raise ValueError(f"Cannot run `tedana` with only two echos: {data}")
-        else:  # individual echo files were provided (surface or volumetric)
-            fdata = np.stack([utils.reshape_niimg(f) for f in data], axis=1)
-            ref_img = check_niimg(data[0])
-            ref_img.header.extensions = []
-            return np.atleast_3d(fdata), ref_img
-
-    # Z-concatenated file/img
-    img = check_niimg(data)
-    (nx, ny), nz = img.shape[:2], img.shape[2] // n_echos
-    fdata = utils.reshape_niimg(img.get_fdata().reshape(nx, ny, nz, n_echos, -1, order="F"))
-    # create reference image
-    ref_img = img.__class__(
-        np.zeros((nx, ny, nz, 1)), affine=img.affine, header=img.header, extra=img.extra
-    )
-    ref_img.header.extensions = []
-    ref_img.header.set_sform(ref_img.header.get_sform(), code=1)
-
-    return fdata, ref_img
 
 
 # Helper Functions
-def new_nii_like(ref_img, data, affine=None, copy_header=True):
-    """Coerce `data` into NiftiImage format like `ref_img`.
-
-    Parameters
-    ----------
-    ref_img : :obj:`str` or img_like
-        Reference image
-    data : (S [x T]) array_like
-        Data to be saved
-    affine : (4 x 4) array_like, optional
-        Transformation matrix to be used. Default: `ref_img.affine`
-    copy_header : :obj:`bool`, optional
-        Whether to copy header from `ref_img` to new image. Default: True
-
-    Returns
-    -------
-    nii : :obj:`nibabel.nifti1.Nifti1Image`
-        NiftiImage
-    """
-    ref_img = check_niimg(ref_img)
-    newdata = data.reshape(ref_img.shape[:3] + data.shape[1:])
-    if ".nii" not in ref_img.valid_exts:
-        # this is rather ugly and may lose some information...
-        nii = nib.Nifti1Image(newdata, affine=ref_img.affine, header=ref_img.header)
-    else:
-        # nilearn's `new_img_like` is a very nice function
-        nii = new_img_like(ref_img, newdata, affine=affine, copy_header=copy_header)
-    nii.set_data_dtype(data.dtype)
-
-    return nii
-
-
-def split_ts(data, mmix, mask, comptable):
+def split_ts(data, mixing, component_table):
     """Split `data` time series into accepted component time series and remainder.
 
     Parameters
     ----------
-    data : (S x T) array_like
-        Input data, where `S` is samples and `T` is time
-    mmix : (T x C) array_like
+    data : (Mb x T) array_like
+        Input data, where `Mb` is samples in base mask, and `T` is time
+    mixing : (T x C) array_like
         Mixing matrix for converting input data to component space, where `C`
         is components and `T` is the same as in `data`
-    mask : (S,) array_like
-        Boolean mask array
-    comptable : (C x X) :obj:`pandas.DataFrame`
+    component_table : (C x X) :obj:`pandas.DataFrame`
         Component metric table. One row for each component, with a column for
         each metric. Requires at least two columns: "component" and
         "classification".
 
     Returns
     -------
-    hikts : (S x T) :obj:`numpy.ndarray`
+    hikts : (Mb x T) :obj:`numpy.ndarray`
         Time series reconstructed using only components in `acc`
-    resid : (S x T) :obj:`numpy.ndarray`
+    resid : (Mb x T) :obj:`numpy.ndarray`
         Original data with `hikts` removed
     """
-    acc = comptable[comptable.classification == "accepted"].index.values
+    acc = component_table[component_table.classification == "accepted"].index.values
 
-    cbetas = get_coeffs(data - data.mean(axis=-1, keepdims=True), mmix, mask)
-    betas = cbetas[mask]
+    cbetas = get_coeffs(data - data.mean(axis=-1, keepdims=True), mixing)
     if len(acc) != 0:
-        hikts = utils.unmask(betas[:, acc].dot(mmix.T[acc, :]), mask)
+        hikts = cbetas[:, acc].dot(mixing.T[acc, :])
     else:
         hikts = None
 
@@ -964,3 +1199,203 @@ def _infer_prefix(prefix):
     """Determine the appropriate prefix for output files."""
     prefix = prefix + "_" if (prefix != "" and not prefix.endswith("_")) else prefix
     return prefix
+
+
+def load_data_nilearn(data, mask_img, n_echos, dtype=np.float32):
+    """Load multi-echo data as a masked array.
+
+    Parameters
+    ----------
+    data : list of str
+        List of paths to input files. May only have one element for z-concatenated data.
+        Input files may be 3D single-volume images or 4D time series.
+    mask_img : nibabel image
+        Mask image to apply
+    n_echos : int
+        Number of echoes in the data
+    dtype : numpy dtype, optional
+        Dtype to load data as. Default is float32 for speed and memory.
+
+    Returns
+    -------
+    data_cat : (Mb x E x T) array
+        Masked multi-echo data where Mb is samples in base mask, E is echoes, T is time.
+        3D inputs are returned with a singleton time dimension.
+
+    Notes
+    -----
+    This function prefers a fast path using direct boolean indexing into the image data
+    (avoiding nilearn's check_niimg overhead). If that fails for any reason, it falls
+    back to nilearn's `masking.apply_mask`.
+    """
+    # Precompute mask boolean array once (C-order matches numpy boolean indexing semantics).
+    mask_bool = np.asanyarray(mask_img.dataobj).astype(bool)
+
+    def _mask_img(img):
+        """Return (Mb x T) array from a 3D or 4D image using mask_bool."""
+        if img.shape[:3] != mask_bool.shape:
+            raise ValueError("Image/mask shape mismatch")
+        arr = np.asarray(img.dataobj, dtype=dtype)
+        if arr.ndim == 3:
+            arr = arr[..., np.newaxis]
+        elif arr.ndim != 4:
+            raise ValueError("Expected 3D or 4D image")
+        # boolean indexing on first 3 dims yields (Mb, T)
+        return arr[mask_bool]
+
+    if len(data) == 1:
+        LGR.warning(
+            "DEPRECATION WARNING: We are planning to deprecate supplying a single "
+            "z-concatenated data file at the end of 2026. "
+            "If you are using this option, "
+            "please comment on https://github.com/ME-ICA/tedana/issues/1313."
+        )
+        # z-cat data
+        data_img = _convert_to_nifti1(nb.load(data[0]))
+        if data_img.shape[2] % n_echos != 0:
+            raise ValueError(
+                f"Z-concatenated image has {data_img.shape[2]} volumes along the "
+                f"concatenated dimension, which is not evenly divisible by the "
+                f"number of echoes ({n_echos})."
+            )
+        n_z = data_img.shape[2] // n_echos
+        # Load full z-concatenated data once, then slice per echo in numpy.
+        arr = np.asarray(data_img.dataobj, dtype=dtype)
+        if arr.ndim == 3:
+            arr = arr[..., np.newaxis]
+        elif arr.ndim != 4:
+            raise ValueError("Expected 3D or 4D z-concatenated image")
+        masked = []
+        for i_echo in range(n_echos):
+            echo_arr = arr[:, :, i_echo * n_z : (i_echo + 1) * n_z, :]
+            if echo_arr.shape[:3] != mask_bool.shape:
+                # Fall back if mask doesn't match slice shape for any reason
+                raise ValueError("Z-cat echo slice/mask shape mismatch")
+            masked.append(echo_arr[mask_bool])
+        return np.stack(masked, axis=1)
+    else:
+        if len(data) != n_echos:
+            raise ValueError(
+                f"Number of input files ({len(data)}) does not match the number "
+                f"of echoes ({n_echos}). Provide one file per echo."
+            )
+        # Fast path: direct indexing (avoids nilearn overhead)
+        try:
+            masked = [_mask_img(_convert_to_nifti1(nb.load(f))) for f in data]
+            return np.stack(masked, axis=1)
+        except Exception:
+            # Slow, robust fallback
+            data_imgs = [_convert_to_nifti1(nb.load(f), dtype=dtype) for f in data]
+            masked = []
+            for img in data_imgs:
+                m = masking.apply_mask(img, mask_img)
+                if m.ndim == 1:
+                    m = m[:, np.newaxis]
+                elif m.ndim == 2:
+                    # nilearn returns (T, Mb) for 4D inputs.
+                    m = m.T
+                else:
+                    raise ValueError("Expected 3D or 4D image")
+                masked.append(m.astype(dtype, copy=False))
+            return np.stack(masked, axis=1)
+
+
+def _convert_to_nifti1(img, dtype=None, max_dim=None):
+    """Convert any nibabel image to NIfTI1Image format.
+
+    Parameters
+    ----------
+    img : nibabel image
+        Input image in any nibabel-supported format
+
+    dtype : type or None
+        The data type to use when creating the numpy array
+        Default is None (Keep the datatype the same)
+
+    max_dim : int or None
+        If the inputted data has more than max_dims dimensions,
+        if those excess dimensions are all of length 1, remove them.
+        Otherwise raise an error.
+        This addresses an issue where nibabel reads in 3D AFNI volumes
+        with 4th dimension of length 1,
+        which inters with nilearn functionality
+
+    Returns
+    -------
+    nifti_img : nibabel.Nifti1Image
+        Image converted to NIfTI1 format
+
+    Notes
+    -----
+    This is necessary because nilearn functions like compute_epi_mask and apply_mask
+    do not work properly with AFNI HEAD/BRIK format images.
+    """
+    if isinstance(img, nb.Nifti1Image):
+        return img
+
+    # Convert to NIfTI1Image by extracting data and affine
+    if dtype is None:
+        data = np.asanyarray(img.dataobj)
+    else:
+        data = np.asarray(img.dataobj, dtype=dtype)
+    affine = img.affine
+    zooms = img.header.get_zooms()
+
+    # Try to preserve header information where possible
+    new_img = nb.Nifti1Image(data, affine)
+    new_img.header.set_zooms(zooms)
+
+    if max_dim and (new_img.ndim > max_dim):
+        new_img = nb.funcs.squeeze_image(new_img)
+        if new_img.ndim > max_dim:
+            raise ValueError(f"{img.get_filename()} has more than {max_dim} dimensions")
+
+    return new_img
+
+
+def load_ref_img(data, n_echos):
+    """Load data using nibabel's load function and convert to NIfTI1 format.
+
+    Parameters
+    ----------
+    data : list of str
+        List of paths to input files. Echo-specific files may be 3D single-volume
+        images or 4D time series.
+    n_echos : int
+        Number of echoes in the data
+
+    Returns
+    -------
+    ref_img : nibabel.Nifti1Image
+        Reference image in NIfTI1 format
+
+    Notes
+    -----
+    Images are converted to NIfTI1 format to ensure compatibility with nilearn functions.
+    """
+    if len(data) == 1:
+        # z-cat data
+        data_img = _convert_to_nifti1(nb.load(data[0]))
+        if data_img.shape[2] % n_echos != 0:
+            raise ValueError(
+                f"Z-concatenated image has {data_img.shape[2]} volumes along the "
+                f"concatenated dimension, which is not evenly divisible by the "
+                f"number of echoes ({n_echos})."
+            )
+        n_z = data_img.shape[2] // n_echos
+        if data_img.ndim == 3:
+            arr = np.asanyarray(data_img.dataobj)[:, :, :n_z]
+        else:
+            arr = data_img.slicer[:, :, :n_z, :].get_fdata()
+        # Using slicer to create the image messes up the affine, so we need to create the
+        # image manually. Use a header copy with dimensions updated to match the ref array,
+        # since the original header describes the full z-concatenated volume.
+        ref_img = nb.Nifti1Image(arr, data_img.affine)
+        ref_img.header.set_zooms(data_img.header.get_zooms())
+
+    else:
+        ref_img = nb.load(data[0])
+        # Convert to NIfTI1 if needed (e.g., AFNI format)
+        ref_img = _convert_to_nifti1(ref_img)
+
+    return ref_img

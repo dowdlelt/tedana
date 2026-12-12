@@ -5,16 +5,17 @@ import os
 import re
 from os.path import join as opj
 from pathlib import Path
-from string import Template
 
+import numpy as np
 import pandas as pd
 from bokeh import __version__ as bokehversion
 from bokeh import embed, layouts, models
+from jinja2 import Environment, FileSystemLoader
 from pybtex.database.input import bibtex
 from pybtex.plugin import find_plugin
 
 from tedana import __version__
-from tedana.io import load_json
+from tedana.io import OutputGenerator, load_json
 from tedana.reporting import dynamic_figures as df
 
 LGR = logging.getLogger("GENERAL")
@@ -74,9 +75,16 @@ def _inline_citations(text, bibliography):
     return updated_text
 
 
-def _generate_buttons(out_dir, io_generator):
+def _get_template_env():
+    """Create and return Jinja2 environment with template directory."""
     resource_path = Path(__file__).resolve().parent.joinpath("data", "html")
 
+    # Standard Jinja2 environment - no need for special configuration now
+    template_env = Environment(loader=FileSystemLoader(str(resource_path)))
+    return template_env
+
+
+def _generate_buttons(out_dir, io_generator):
     images_list = [img for img in os.listdir(out_dir) if ".svg" in img]
     optcom_nogsr_disp = "none"
     optcom_name = ""
@@ -96,12 +104,10 @@ def _generate_buttons(out_dir, io_generator):
         accepted_mir_disp = "block"
         accepted_name = "before MIR"
 
-    buttons_template_name = "report_carpet_buttons_template.html"
-    buttons_template_path = resource_path.joinpath(buttons_template_name)
-    with open(str(buttons_template_path)) as buttons_file:
-        buttons_tpl = Template(buttons_file.read())
+    template_env = _get_template_env()
+    template = template_env.get_template("report_carpet_buttons_template.html")
 
-    buttons_html = buttons_tpl.substitute(
+    buttons_html = template.render(
         optcomdisp=optcom_nogsr_disp,
         denoiseddisp=denoised_mir_disp,
         accepteddisp=accepted_mir_disp,
@@ -113,7 +119,19 @@ def _generate_buttons(out_dir, io_generator):
     return buttons_html
 
 
-def _update_template_bokeh(bokeh_id, info_table, about, prefix, references, bokeh_js, buttons):
+def _update_template_bokeh(
+    bokeh_id,
+    info_table,
+    about,
+    prefix,
+    references,
+    bokeh_js,
+    buttons,
+    tsne,
+    tree_table,
+    status_table,
+    qc_card,
+):
     """
     Populate a report with content.
 
@@ -133,15 +151,126 @@ def _update_template_bokeh(bokeh_id, info_table, about, prefix, references, boke
         Javascript created by bokeh.embed.components
     buttons : str
         HTML div created by _generate_buttons()
+    tsne : str
+        HTML div created by _create_clustering_tsne_plt()
+    tree_table : str or None
+        HTML table of decision tree nodes created by _generate_tree_tables()
+    status_table : str or None
+        HTML table of component statuses created by _generate_tree_tables()
+    qc_card : list of dict
+        Display sections created by _generate_qc_card()
 
     Returns
     -------
     HTMLReport : an instance of a populated HTML report
     """
-    resource_path = Path(__file__).resolve().parent.joinpath("data", "html")
-
     # Initial carpet plot (default one)
     initial_carpet = f"./figures/{prefix}carpet_optcom.svg"
+
+    # Get the figures directory - relative to the directory containing the references file
+    base_dir = os.path.dirname(references)
+    figures_dir = os.path.join(base_dir, "figures")
+
+    # List all files in the figures directory
+    files_in_figures = os.listdir(figures_dir)
+
+    # Adaptive mask image
+    adaptive_mask_filename = f"{prefix}adaptive_mask.svg"
+    adaptive_mask = f"./figures/{adaptive_mask_filename}"
+    adaptive_mask_exists = adaptive_mask_filename in files_in_figures
+    LGR.info(
+        f"Checking for adaptive mask: {adaptive_mask_filename}, exists: {adaptive_mask_exists}"
+    )
+
+    # Check for T2* images
+    t2star_brain_filename = f"{prefix}t2star_brain.svg"
+    t2star_histogram_filename = f"{prefix}t2star_histogram.svg"
+    t2star_brain = f"./figures/{t2star_brain_filename}"
+    t2star_histogram = f"./figures/{t2star_histogram_filename}"
+    t2star_variance_filename = f"{prefix}stat-variance_desc-t2star_statmap.svg"
+    t2star_variance = f"./figures/{t2star_variance_filename}"
+
+    # Check for S0 images
+    s0_brain_filename = f"{prefix}s0_brain.svg"
+    s0_histogram_filename = f"{prefix}s0_histogram.svg"
+    s0_brain = f"./figures/{s0_brain_filename}"
+    s0_histogram = f"./figures/{s0_histogram_filename}"
+    s0_variance_filename = f"{prefix}stat-variance_desc-s0_statmap.svg"
+    s0_variance = f"./figures/{s0_variance_filename}"
+    t2s_s0_covariance_filename = f"{prefix}stat-covariance_desc-t2star+s0_statmap.svg"
+    t2s_s0_covariance = f"./figures/{t2s_s0_covariance_filename}"
+
+    # Check for RMSE images
+    rmse_brain_filename = f"{prefix}rmse_brain.svg"
+    rmse_timeseries_filename = f"{prefix}rmse_timeseries.svg"
+    rmse_brain = f"./figures/{rmse_brain_filename}"
+    rmse_timeseries = f"./figures/{rmse_timeseries_filename}"
+
+    # Check for PCA dimensionality figures
+    pca_criteria_filename = f"{prefix}pca_criteria.svg"
+    pca_variance_filename = f"{prefix}pca_variance_explained.svg"
+    pca_criteria_plot = f"./figures/{pca_criteria_filename}"
+    pca_variance_plot = f"./figures/{pca_variance_filename}"
+    mapca_exists = (
+        pca_criteria_filename in files_in_figures and pca_variance_filename in files_in_figures
+    )
+
+    # Check for voxel-wise variance explained maps
+    varexp_plots = {}
+    for desc in ("PCA", "ICA", "ICAAccepted", "ICARejected", "ICAUnmodeled"):
+        varexp_filename = f"{prefix}desc-{desc}_stat-varexp_statmap.svg"
+        if varexp_filename in files_in_figures:
+            varexp_plots[desc] = f"./figures/{varexp_filename}"
+
+    LGR.info(f"Variance explained maps exist: {sorted(varexp_plots)}")
+    pca_exists = mapca_exists or "PCA" in varexp_plots
+
+    # Check for gscontrol images
+    gsr_filename = f"{prefix}gsr_boldmap.svg"
+    mir_filename = f"{prefix}mir_boldmap.svg"
+    gsr_file = f"./figures/{gsr_filename}"
+    mir_file = f"./figures/{mir_filename}"
+    gsr = gsr_filename in files_in_figures
+    mir = mir_filename in files_in_figures
+
+    # Check if each set of images exists
+    t2star_exists = (
+        t2star_brain_filename in files_in_figures and t2star_histogram_filename in files_in_figures
+    )
+    s0_exists = s0_brain_filename in files_in_figures and s0_histogram_filename in files_in_figures
+    rmse_exists = (
+        rmse_brain_filename in files_in_figures and rmse_timeseries_filename in files_in_figures
+    )
+    LGR.info(f"T2* files exist: {t2star_exists}")
+    LGR.info(f"S0 files exist: {s0_exists}")
+    LGR.info(f"RMSE files exist: {rmse_exists}")
+
+    variance_exists = (
+        t2star_variance_filename in files_in_figures
+        and s0_variance_filename in files_in_figures
+        and t2s_s0_covariance_filename in files_in_figures
+    )
+    LGR.info(f"Variance files exist: {variance_exists}")
+
+    # Check for external regressors
+    erc_filename = f"{prefix}confound_correlations.svg"
+    external_regressors_exist = erc_filename in files_in_figures
+    external_regressor_correlations = f"./figures/{erc_filename}"
+    LGR.info(f"External regressors exist: {external_regressors_exist}")
+    ert_filename = f"{prefix}external_regressors_timeseries.svg"
+    external_regressor_timeseries_exist = ert_filename in files_in_figures
+    external_regressor_timeseries = f"./figures/{ert_filename}"
+
+    # A tab is only rendered if it has content. Info, ICA and Carpet are always populated,
+    # but the decay figures are not regenerated by every workflow and the decision tree
+    # files are missing from older output directories.
+    decay_exists = (
+        adaptive_mask_exists or t2star_exists or s0_exists or variance_exists or rmse_exists
+    )
+    tree_exists = tree_table is not None or status_table is not None
+    LGR.info(f"Decay tab exists: {decay_exists}")
+    LGR.info(f"Tree tab exists: {tree_exists}")
+    LGR.info(f"PCA tab exists: {pca_exists}")
 
     # Convert bibtex to html
     references, bibliography = _bib2html(references)
@@ -149,19 +278,52 @@ def _update_template_bokeh(bokeh_id, info_table, about, prefix, references, boke
     # Update inline citations
     about = _inline_citations(about, bibliography)
 
-    body_template_name = "report_body_template.html"
-    body_template_path = resource_path.joinpath(body_template_name)
-    with open(str(body_template_path)) as body_file:
-        body_tpl = Template(body_file.read())
-    body = body_tpl.substitute(
+    template_env = _get_template_env()
+    body_template = template_env.get_template("report_body_template.html")
+
+    body = body_template.render(
         content=bokeh_id,
         info=info_table,
         about=about,
         prefix=prefix,
         initialCarpet=initial_carpet,
+        adaptiveMask=adaptive_mask,
+        adaptiveMaskExists=adaptive_mask_exists,
+        t2starBrainPlot=t2star_brain,
+        t2starHistogram=t2star_histogram,
+        t2starExists=t2star_exists,
+        t2starVariancePlot=t2star_variance,
+        s0BrainPlot=s0_brain,
+        s0Histogram=s0_histogram,
+        s0Exists=s0_exists,
+        s0VariancePlot=s0_variance,
+        t2sS0CovariancePlot=t2s_s0_covariance,
+        varianceExists=variance_exists,
+        rmseBrainPlot=rmse_brain,
+        rmseTimeseries=rmse_timeseries,
+        rmseExists=rmse_exists,
+        gsr=gsr,
+        mir=mir,
+        gsrPlot=gsr_file,
+        mirPlot=mir_file,
+        externalRegressorsExist=external_regressors_exist,
+        externalRegressorCorrelations=external_regressor_correlations,
+        externalRegressorTimeseriesExist=external_regressor_timeseries_exist,
+        externalRegressorTimeseries=external_regressor_timeseries,
         references=references,
         javascript=bokeh_js,
         buttons=buttons,
+        tsne=tsne,
+        decayExists=decay_exists,
+        treeExists=tree_exists,
+        treeTable=tree_table,
+        statusTable=status_table,
+        qcCard=qc_card,
+        pcaExists=pca_exists,
+        mapcaExists=mapca_exists,
+        varexpPlots=varexp_plots,
+        pcaCriteriaPlot=pca_criteria_plot,
+        pcaVariancePlot=pca_variance_plot,
     )
     return body
 
@@ -175,29 +337,23 @@ def _save_as_html(body):
     body : str
         Body for HTML report with embedded figures
     """
-    resource_path = Path(__file__).resolve().parent.joinpath("data", "html")
-    head_template_name = "report_head_template.html"
-    head_template_path = resource_path.joinpath(head_template_name)
-    with open(str(head_template_path)) as head_file:
-        head_tpl = Template(head_file.read())
+    template_env = _get_template_env()
+    head_template = template_env.get_template("report_head_template.html")
 
-    html = head_tpl.substitute(version=__version__, bokehversion=bokehversion, body=body)
+    html = head_template.render(version=__version__, bokehversion=bokehversion, body=body)
+
     return html
 
 
 def _generate_info_table(info_dict):
     """Generate a table with relevant information about the system and tedana."""
-    resource_path = Path(__file__).resolve().parent.joinpath("data", "html")
-
-    info_template_name = "report_info_table_template.html"
-    info_template_path = resource_path.joinpath(info_template_name)
-    with open(str(info_template_path)) as info_file:
-        info_tpl = Template(info_file.read())
-
     info_dict = info_dict["GeneratedBy"][0]
     node_dict = info_dict["Node"]
 
-    info_html = info_tpl.substitute(
+    template_env = _get_template_env()
+    info_template = template_env.get_template("report_info_table_template.html")
+
+    info_html = info_template.render(
         command=info_dict["Command"],
         system=node_dict["System"],
         node=node_dict["Name"],
@@ -212,18 +368,260 @@ def _generate_info_table(info_dict):
     return info_html
 
 
-def generate_report(io_generator):
-    """Generate an HTML report.
+def _flatten_tree_value(value):
+    """Join list-valued decision tree fields into a single string."""
+    if isinstance(value, list):
+        return ", ".join(str(sub_value) for sub_value in value)
+    return str(value)
+
+
+def _generate_tree_tables(io_generator):
+    """Generate HTML tables describing the decision tree and the component statuses.
 
     Parameters
     ----------
-    io_generator : tedana.io.OutputGenerator
+    io_generator : :obj:`tedana.io.OutputGenerator`
         io_generator object for this workflow's output
 
     Returns
     -------
-    HTML : file
-        A generated HTML report
+    tree_table : :obj:`str` or None
+        HTML table of the decision tree nodes, or None if the decision tree json is absent.
+    status_table : :obj:`str` or None
+        HTML table of the component classification at each node, or None if the tsv is absent.
+    """
+    table_classes = "pure-table pure-table-striped"
+
+    tree_table = None
+    tree_path = io_generator.get_name("ICA decision tree json")
+    if os.path.isfile(tree_path):
+        # n_true/n_false are only reported by nodes that make a decision, and node_label
+        # is a list for some nodes, so neither can be accessed directly.
+        rows = [
+            {
+                "Node": node["outputs"].get("decision_node_idx", ""),
+                "Function": node.get("functionname", ""),
+                "Decision": _flatten_tree_value(node["outputs"].get("node_label", "")),
+                "Components true": node["outputs"].get("n_true", ""),
+                "Components false": node["outputs"].get("n_false", ""),
+                "Metrics used": _flatten_tree_value(node["outputs"].get("used_metrics", [])),
+            }
+            for node in load_json(tree_path).get("nodes", [])
+        ]
+        if rows:
+            tree_table = pd.DataFrame(rows).to_html(index=False, border=0, classes=table_classes)
+    else:
+        LGR.warning("No decision tree json found, so not displaying it in the report")
+
+    status_table = None
+    status_path = io_generator.get_name("ICA status table tsv")
+    if os.path.isfile(status_path):
+        status_table = pd.read_csv(status_path, sep="\t").to_html(
+            index=False, border=0, classes=table_classes
+        )
+    else:
+        LGR.warning("No status table found, so not displaying it in the report")
+
+    return tree_table, status_table
+
+
+def _fmt_num(value, suffix="", decimals=1):
+    """Format a possibly-None number for display, returning 'n/a' for None."""
+    if value is None:
+        return "n/a"
+    return f"{value:.{decimals}f}{suffix}"
+
+
+def _generate_qc_card(
+    *,
+    component_table,
+    cross_comp_metrics_dict,
+    decay_metrics_dict,
+    kappa_elbow,
+    rho_elbow,
+    n_vols,
+    n_comps,
+    tree_node_count,
+    censoring_dict=None,
+):
+    """Assemble grouped display rows of precomputed run-level QC values for the summary card.
+
+    ``censoring_dict`` is the censoring JSON sidecar, if the run was censored.
+
+    Returns a list of ``{"title": str, "rows": list}`` sections, where each row is a
+    ``{"label": str, "value": str}`` dict. Performs no scientific computation; every
+    value is read from precomputed inputs.
+    """
+    counts = component_table["classification"].value_counts().to_dict()
+    n_total = int(len(component_table))
+    n_accepted = int(counts.get("accepted", 0))
+    n_rejected = int(counts.get("rejected", 0))
+
+    ccm = cross_comp_metrics_dict or {}
+
+    sections = [
+        {
+            "title": "Components and variance",
+            "rows": [
+                {
+                    "label": "Components",
+                    "value": f"{n_total} total | {n_accepted} accepted | {n_rejected} rejected",
+                },
+                {
+                    "label": "Accepted modeled variance",
+                    "value": _fmt_num(ccm.get("accepted_variance"), "%"),
+                },
+                {
+                    "label": "Rejected modeled variance",
+                    "value": _fmt_num(ccm.get("rejected_variance"), "%"),
+                },
+                {
+                    "label": "Unmodeled variance",
+                    "value": _fmt_num(ccm.get("unmodeled_variance"), "%"),
+                },
+                {
+                    "label": "Retained variance",
+                    "value": _fmt_num(ccm.get("retained_variance"), "%"),
+                },
+            ],
+        },
+        {
+            "title": "Decision criteria",
+            "rows": [
+                {"label": "Kappa elbow", "value": _fmt_num(kappa_elbow, decimals=2)},
+                {"label": "Rho elbow", "value": _fmt_num(rho_elbow, decimals=2)},
+                {
+                    "label": "Decision-tree nodes",
+                    "value": "n/a" if tree_node_count is None else str(tree_node_count),
+                },
+            ],
+        },
+        {
+            "title": "Data dimensions",
+            "rows": [
+                {
+                    "label": "Dimensions",
+                    "value": (
+                        f"{n_vols} volumes | {ccm.get('n_echos', 'n/a')} echoes | "
+                        f"{n_comps} components"
+                    ),
+                },
+            ],
+        },
+    ]
+
+    if decay_metrics_dict:
+        decay_rows = []
+        # T2* is stored in seconds; display it in milliseconds.
+        t2star_mean = decay_metrics_dict.get("t2star_mean")
+        decay_rows.append(
+            {
+                "label": "Mean T2*",
+                "value": _fmt_num(None if t2star_mean is None else 1000 * t2star_mean, " ms"),
+            }
+        )
+        decay_rows.append(
+            {"label": "Median RMSE", "value": _fmt_num(decay_metrics_dict.get("rmse_median"))}
+        )
+        fit_vox = decay_metrics_dict.get("n_voxels_fit_mask")
+        base_vox = decay_metrics_dict.get("n_voxels_base_mask")
+        fit_vox_txt = "n/a" if fit_vox is None else str(fit_vox)
+        base_vox_txt = "n/a" if base_vox is None else str(base_vox)
+        decay_rows.append(
+            {
+                "label": "Fit-mask voxels",
+                "value": f"{fit_vox_txt} of {base_vox_txt} base-mask voxels",
+            }
+        )
+        good_echo_counts = decay_metrics_dict.get("good_echo_voxel_counts")
+        if good_echo_counts:
+            # JSON round-tripping turns the integer keys into strings.
+            good_echo_txt = " | ".join(
+                f"{n_echoes} echoes: {good_echo_counts[key]}"
+                for n_echoes, key in sorted((int(k), k) for k in good_echo_counts)
+            )
+            decay_rows.append({"label": "Voxels by good-echo count", "value": good_echo_txt})
+        if decay_metrics_dict.get("n_fit_failures") is not None:
+            after = decay_metrics_dict.get("n_fit_failures_after_interpolation")
+            after_txt = "n/a" if after is None else str(after)
+            decay_rows.append(
+                {
+                    "label": "Fit failures",
+                    "value": (
+                        f"{decay_metrics_dict['n_fit_failures']} first-pass | "
+                        f"{after_txt} after interpolation"
+                    ),
+                }
+            )
+        sections.append({"title": "Decay model", "rows": decay_rows})
+
+    if censoring_dict:
+        n_retained = censoring_dict.get("NumberOfRetainedVolumes")
+        n_censored = censoring_dict.get("NumberOfCensoredVolumes")
+        fraction = censoring_dict.get("CensoredFraction")
+        censoring_rows = [
+            {
+                "label": "Volumes",
+                "value": (
+                    f"{n_retained} retained | {n_censored} censored "
+                    f"({_fmt_num(None if fraction is None else 100 * fraction, '%')})"
+                ),
+            },
+            {
+                "label": "Longest censored run",
+                "value": str(censoring_dict.get("LongestCensoredRun", "n/a")),
+            },
+        ]
+        condition_number = censoring_dict.get("ProjectionMapsConditionNumber")
+        if condition_number is not None:
+            censoring_rows.append(
+                {
+                    "label": "Projection condition number",
+                    "value": _fmt_num(condition_number),
+                }
+            )
+
+        correlations = censoring_dict.get("RetainedProjectionCorrelation")
+        if correlations:
+            censoring_rows.append(
+                {
+                    "label": "Projection vs. fitted correlation",
+                    "value": (
+                        f"min {np.min(correlations):.3f} | median {np.median(correlations):.3f}"
+                    ),
+                }
+            )
+
+        censoring_rows.append(
+            {
+                "label": "Censored output values",
+                "value": "Not valid observations; exclude censored volumes downstream",
+            }
+        )
+        sections.append({"title": "Temporal censoring", "rows": censoring_rows})
+
+    return sections
+
+
+def generate_report(
+    io_generator: OutputGenerator,
+    cluster_labels,
+    similarity_t_sne,
+    censoring_metadata=None,
+) -> None:
+    """Generate an HTML report.
+
+    Parameters
+    ----------
+    io_generator : :obj:`tedana.io.OutputGenerator`
+        io_generator object for this workflow's output
+    censoring_metadata : :obj:`dict` or None, optional
+        Contents of this run's censoring JSON sidecar, for the summary card.
+        Default is None (nothing censored).
+
+    Notes
+    -----
+    This writes out an HTML report to a file.
     """
     # Load the component time series
     comp_ts_path = io_generator.get_name("ICA mixing tsv")
@@ -233,6 +631,10 @@ def generate_report(io_generator):
     # Load the component table
     comptable_path = io_generator.get_name("ICA metrics tsv")
     comptable_cds = df._create_data_struct(comptable_path)
+    component_table = pd.read_csv(comptable_path, sep="\t")
+    n_total = len(component_table)
+    n_accepted = (component_table["classification"] == "accepted").sum()
+    n_rejected = (component_table["classification"] == "rejected").sum()
 
     # Load the cross component metrics, including the kappa & rho elbows
     cross_component_metrics_path = io_generator.get_name("ICA cross component metrics json")
@@ -300,7 +702,23 @@ def generate_report(io_generator):
         y_label="Rho",
         elbow=rho_elbow,
     )
-    varexp_pie_plot = df._create_varexp_pie_plt(comptable_cds)
+    varexp_pie_plot = df._create_varexp_pie_plt(
+        comptable_cds,
+        n_total=n_total,
+        n_accepted=n_accepted,
+        n_rejected=n_rejected,
+    )
+
+    # Create clustering plot
+    if cluster_labels is not None:
+        clustering_tsne_plot = df._create_clustering_tsne_plt(cluster_labels, similarity_t_sne)
+        tsne_script, tsne_div = embed.components(clustering_tsne_plot)
+        tsne_html = f"{tsne_script}"
+        tsne_html += (
+            f"<div class='tsne-plots'><h1>Robust ICA component clustering</h1>{tsne_div}</div>"
+        )
+    else:
+        tsne_html = ""
 
     # link all dynamic figures
     figs = [kappa_rho_plot, kappa_sorted_plot, rho_sorted_plot, varexp_pie_plot]
@@ -345,6 +763,36 @@ def generate_report(io_generator):
     # Create info table
     info_table = _generate_info_table(data_descr_dict)
 
+    # Create the decision tree tables
+    tree_table, status_table = _generate_tree_tables(io_generator)
+
+    # Read the precomputed decay metrics, if present.
+    decay_metrics_dict = None
+    decay_metrics_path = io_generator.get_name("decay metrics json")
+    if os.path.exists(decay_metrics_path):
+        decay_metrics_dict = load_json(decay_metrics_path)
+
+    # Number of decision-tree nodes, if the tree JSON exists.
+    tree_node_count = None
+    tree_path = io_generator.get_name("ICA decision tree json")
+    if os.path.exists(tree_path):
+        tree_data = load_json(tree_path)
+        nodes = tree_data.get("nodes")
+        if nodes is not None:
+            tree_node_count = len(nodes)
+
+    qc_card = _generate_qc_card(
+        component_table=component_table,
+        cross_comp_metrics_dict=cross_comp_metrics_dict,
+        decay_metrics_dict=decay_metrics_dict,
+        kappa_elbow=kappa_elbow,
+        rho_elbow=rho_elbow,
+        n_vols=n_vols,
+        n_comps=n_comps,
+        tree_node_count=tree_node_count,
+        censoring_dict=censoring_metadata,
+    )
+
     body = _update_template_bokeh(
         bokeh_id=kr_div,
         info_table=info_table,
@@ -353,6 +801,10 @@ def generate_report(io_generator):
         prefix=io_generator.prefix,
         bokeh_js=kr_script,
         buttons=buttons_html,
+        tsne=tsne_html,
+        tree_table=tree_table,
+        status_table=status_table,
+        qc_card=qc_card,
     )
     html = _save_as_html(body)
     with open(opj(io_generator.out_dir, f"{io_generator.prefix}tedana_report.html"), "wb") as f:

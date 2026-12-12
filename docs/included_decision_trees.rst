@@ -2,11 +2,13 @@
 Included Decision Trees
 #######################
 
-Two decision trees are currently distributed with ``tedana``.
+Five decision trees are currently distributed with ``tedana``.
 
-``kundu`` is the decision tree that is based on MEICA version 2.5
-and has been included with ``tedana`` since the start of this project.
-While multiple publications have used and benefits from this decision,
+``meica`` is the decision tree that is based on MEICA version 2.5 and
+``tedana_orig`` is very similar and has been included with ``tedana``
+since the start of this project. An explanation of why these both exist
+is `in the FAQ`_
+While multiple publications have used and benefited from this decision,
 tree, but it includes many steps with arbitrary thresholds and, when
 components seem misclassified, it's often hard to understand why.
 
@@ -16,7 +18,18 @@ and comprehensible, but it has not yet be extensively validated and
 parts of the tree may change in response to additional tests on a
 wider range of data sets.
 
-Flowcharts describing the steps in both trees are below.
+With the addition of options to fit external regressors to components,
+there are two demonstration decision trees that implement this new functionality.
+While these might work well, since they have not yet been validated on data, they
+are labeled ``demo``.
+``decision_tree_demo_external_regressors_single_model``
+demonstrates fitting all nuisance regressors to a single model.
+``decision_tree_demo_external_regressors_motion_task_models``
+demonstrates fitting nuisance regressors to a model,
+partial tests and tagging for components that fit Motion or CSF regressors,
+and retention of some components that fit task regressors.
+
+Flowcharts describing the steps in these trees are below.
 As documented more in :doc:`building_decision_trees`, the input to each tree
 is a table with metrics, like :math:`\kappa` or :math:`\rho`, for each
 component. Each step or node in the decision tree either calculates
@@ -42,9 +55,10 @@ to see when in the process a component's classifiation changed.
 
         <img src = "_static/decision_tree_legend.svg" alt="Legend for Decision Tree Flow Charts"/>
 
+.. _in the FAQ: faq.html#tree-differences
 
 *******************
-Kundu decision tree
+meica decision tree
 *******************
 
 Nodes 1-5 reject components that are very unlikely to be BOLD.
@@ -65,19 +79,40 @@ like the `accepted` components. This was widely confusing to many users so they
 are now classified as `accepted` but with classification tags `low variance`
 (node 18) or `accept borderline` (nodes 24 & 25).
 
-.. image:: _static/decision_tree_kundu.png
+.. image:: _static/decision_tree_meica.png
     :width: 400
-    :alt: Kundu Decision Tree Flow Chart
+    :alt: MEICA Decision Tree Flow Chart
 
-`LaTeX file to generate the kundu decision tree flow chart`_
+`LaTeX file to generate the meica decision tree flow chart`_
 
-.. _LaTeX file to generate the kundu decision tree flow chart: _static/decision_tree_kundu.tex
+.. _LaTeX file to generate the meica decision tree flow chart: _static/decision_tree_meica.tex
+
+***************************
+tedana_orig decision tree
+***************************
+
+Identical to the meica decision tree until node 21. In the tedana tree,
+components that cross the threshold criteria in nodes 21 and 22 are
+rejected and not included in the calculation for a new variance explained
+threshold in node 23. In the meica tree, those components are provisionally
+rejected, but still included in the new variance explained calculation and
+can be potentially accepted in nodes 24 and 25. This means tedana will give
+the same results as meica or reject additional components base on those two
+final decision criteria.
+
+.. image:: _static/decision_tree_tedana_orig.png
+    :width: 400
+    :alt: tedana_orig Decision Tree Flow Chart
+
+`LaTeX file to generate the tedana_orig decision tree flow chart`_
+
+.. _LaTeX file to generate the tedana_orig decision tree flow chart: _static/decision_tree_tedana_orig.tex
 
 *********************
 Minimal decision tree
 *********************
 
-The minimal tree starts similarly to the kundu tree by rejecting components
+The minimal tree starts similarly to the other trees by rejecting components
 that are very unlikely to be BOLD (nodes 1-5). Then all components where
 :math:`\kappa` > :math:`\kappa` elbow and :math:`\rho` < :math:`\rho` elbow
 are `provisional accept` and otherwise are `provisional reject` (nodes 8 & 10).
@@ -98,3 +133,61 @@ is rejected (node 13)
 `LaTeX file to generate the minimal decision tree flow chart`_
 
 .. _LaTeX file to generate the minimal decision tree flow chart: _static/decision_tree_minimal.tex
+
+*********************************************
+Demo external regressors single model
+*********************************************
+
+This tree is similar to the minimal tree except there is an added node (node 11)
+where components are rejected if they significantly fit a model of external nuisance regressor
+time series and the fit models a substantial amount of the total variance.
+Unlike the minimal tree, components that would be accepted based on :math:`\kappa` & :math:`\rho`
+criteria can be rejected based on a fit to external regressors.
+This is called a "demo" tree because it is demonstrating how fits to external regressors can
+be used. It might be a good decision tree to use,
+but results have not yet been tested and validated.
+
+.. image:: _static/decision_tree_demo_external_regressors_single_model.png
+    :width: 400
+    :alt: External Decision Tree With Motion and Task Models Flow Chart
+
+****************************************************
+Demo external regressors, motion task models
+****************************************************
+
+This is based on the minimal tree, but multiple nodes were added to demonstrate how to use
+external regressors for fits.
+Unlike the minimal tree, components that would be accepted based on :math:`\kappa` & :math:`\rho`
+criteria can be rejected based on a fit to external regressors.
+Components are rejected if they significantly fit a model of external nuisance regressor
+time series and the fit models a substantial amount of the total variance (node 10).
+For rejected components, if they also fit a partial model of motion external regressors (node 11),
+or CSF external regressors (node 12), the outputs are also tagged to say they fit those groups
+of regressors.
+Additionally, if a rejected component fits the task design and has
+:math:`\kappa` > :math:`\kappa` elbow, then it is accepted under the conservative assumption to
+retain task fitting components with some :math:`T_2^*`` signal even if those components also
+contain potentially rejection-worthy noise (node 13).
+This is called a "demo" tree because it is demonstrating how fits to external regressors can
+be used. It might be a good decision tree to use,
+but results have not yet been tested and validated.
+
+.. image:: _static/decision_tree_demo_external_regressors_motion_task_models.png
+    :width: 400
+    :alt: External Decision Tree With Motion and Task Models Flow Chart
+
+
+*************************************************
+Demo external regressors, ICA-AROMA-like criteria
+*************************************************
+
+This is based on the minimal tree, but multiple nodes were added to demonstrate how to use
+ICA-AROMA-like :footcite:p:`pruim2015ica` criteria to reject components.
+Components are rejected if they exhibit a ``max_rp_corr`` value greater than 0.5 (an arbitrarily-selected threshold)
+or an ``HFC`` value greater than 0.35 (taken from ICA-AROMA).
+
+
+**********
+References
+**********
+.. footbibliography::

@@ -1,24 +1,33 @@
 """Metrics evaluating component TE-dependence or -independence."""
 
 import logging
+import typing
 
+import nibabel as nb
 import numpy as np
+from nilearn import masking
 from scipy import stats
 
-from tedana import io, utils
-from tedana.stats import computefeats2, get_coeffs, t_to_z
+from tedana import utils
+from tedana.metrics._utils import get_value_thresholds
+from tedana.stats import get_coeffs, t_to_z
 
 LGR = logging.getLogger("GENERAL")
 RepLGR = logging.getLogger("REPORT")
 
 
-def calculate_weights(data_optcom, mixing):
+def calculate_weights(
+    *,
+    data_optcom: np.ndarray,
+    mixing: np.ndarray,
+) -> np.ndarray:
     """Calculate standardized parameter estimates between data and mixing matrix.
 
     Parameters
     ----------
-    data_optcom : (M x T) array_like
-        Optimally combined data, already masked.
+    data_optcom : (Mb x T) array_like
+        Optimally combined data, already masked, where `Mb` is samples in base mask,
+        and `T` is time.
     mixing : (T x C) array_like
         Mixing matrix
 
@@ -29,51 +38,61 @@ def calculate_weights(data_optcom, mixing):
         the mixing matrix.
     """
     assert data_optcom.shape[1] == mixing.shape[0]
-    mixing_z = stats.zscore(mixing, axis=0)
-    # compute un-normalized weight dataset (features)
-    weights = computefeats2(data_optcom, mixing_z, normalize=False)
+    mixing = stats.zscore(mixing, axis=0)
+    data_optcom = stats.zscore(data_optcom, axis=-1)
+    # compute standardized parameter estimates
+    weights = get_coeffs(data_optcom, mixing)
     return weights
 
 
-def calculate_betas(data, mixing):
+def calculate_betas(
+    *,
+    data: np.ndarray,
+    mixing: np.ndarray,
+) -> np.ndarray:
     """Calculate unstandardized parameter estimates between data and mixing matrix.
 
     Parameters
     ----------
-    data : (M x [E] x T) array_like
+    data : (M [x E] x T) array_like
         Data to calculate betas for
     mixing : (T x C) array_like
         Mixing matrix
 
     Returns
     -------
-    betas : (M x [E] x C) array_like
+    betas : (M [x E] x C) array_like
         Unstandardized parameter estimates
     """
-    if len(data.shape) == 2:
+    if data.ndim == 2:
         data_optcom = data
         assert data_optcom.shape[1] == mixing.shape[0]
         # mean-center optimally-combined data
         data_optcom_dm = data_optcom - data_optcom.mean(axis=-1, keepdims=True)
-        # betas are the result of a normal OLS fit of the mixing matrix
-        # against the mean-center data
+        # betas are from a normal OLS fit of the mixing matrix against the mean-centered data
         betas = get_coeffs(data_optcom_dm, mixing)
-        return betas
+
     else:
         betas = np.zeros([data.shape[0], data.shape[1], mixing.shape[1]])
         for n_echo in range(data.shape[1]):
             betas[:, n_echo, :] = get_coeffs(data[:, n_echo, :], mixing)
-        return betas
+
+    return betas
 
 
-def calculate_psc(data_optcom, optcom_betas):
+def calculate_psc(
+    *,
+    data_optcom: np.ndarray,
+    optcom_betas: np.ndarray,
+) -> np.ndarray:
     """Calculate percent signal change maps for components against optimally-combined data.
 
     Parameters
     ----------
-    data_optcom : (M x T) array_like
-        Optimally combined data, already masked.
-    optcom_betas : (M x C) array_like
+    data_optcom : (Mb x T) array_like
+        Optimally combined data, already masked, where `Mb` is samples in base mask,
+        and `T` is time.
+    optcom_betas : (Mb x C) array_like
         Component-wise, unstandardized parameter estimates from the regression
         of the optimally combined data against component time series.
 
@@ -87,7 +106,11 @@ def calculate_psc(data_optcom, optcom_betas):
     return psc
 
 
-def calculate_z_maps(weights, z_max=8):
+def calculate_z_maps(
+    *,
+    weights: np.ndarray,
+    z_max: float = 8,
+) -> np.ndarray:
     """Calculate component-wise z-statistic maps.
 
     This is done by z-scoring standardized parameter estimate maps and cropping extreme values.
@@ -111,40 +134,53 @@ def calculate_z_maps(weights, z_max=8):
     return z_maps
 
 
-def calculate_f_maps(data_cat, z_maps, mixing, adaptive_mask, tes, f_max=500):
+def calculate_f_maps(
+    *,
+    data_cat: np.ndarray,
+    mixing: np.ndarray,
+    adaptive_mask: np.ndarray,
+    tes: np.ndarray,
+    n_independent_echos=None,
+    f_max: float = 500,
+) -> typing.Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Calculate pseudo-F-statistic maps for TE-dependence and -independence models.
 
     Parameters
     ----------
-    data_cat : (M x E x T) array_like
-        Multi-echo data, already masked.
-    z_maps : (M x C) array_like
-        Z-statistic maps for components, reflecting voxel-wise component loadings.
+    data_cat : (Mb x E x T) array_like
+        Multi-echo data, already masked, where `Mb` is samples in base mask, `E` is echos,
+        and `T` is time.
     mixing : (T x C) array_like
         Mixing matrix
-    adaptive_mask : (M) array_like
+    adaptive_mask : (Mb) array_like
         Adaptive mask, where each voxel's value is the number of echoes with
         "good signal". Limited to masked voxels.
     tes : (E) array_like
-        Echo times in milliseconds, in the same order as the echoes in data_cat.
+        Echo times in seconds, in the same order as the echoes in data_cat.
+    n_independent_echos : int
+        Number of independent echoes to use in goodness of fit metrics (fstat).
+        Primarily used for EPTI acquisitions.
+        If None, number of echoes will be used. Default is None.
     f_max : float, optional
         Maximum F-statistic, used to crop extreme values. Values in the
         F-statistic maps greater than this value are set to it.
 
     Returns
     -------
-    f_t2_maps, f_s0_maps, pred_t2_maps, pred_s0_maps : (M x C) array_like
+    f_t2_maps, f_s0_maps, pred_t2_maps, pred_s0_maps : (Mb x C) array_like
         Pseudo-F-statistic maps for TE-dependence and -independence models,
         respectively.
     """
-    assert data_cat.shape[0] == z_maps.shape[0] == adaptive_mask.shape[0]
+    assert data_cat.shape[0] == adaptive_mask.shape[0]
     assert data_cat.shape[1] == tes.shape[0]
     assert data_cat.shape[2] == mixing.shape[0]
-    assert z_maps.shape[1] == mixing.shape[1]
 
-    # TODO: Remove mask arg from get_coeffs
-    me_betas = get_coeffs(data_cat, mixing, mask=np.ones(data_cat.shape[:2], bool), add_const=True)
-    n_voxels, n_echos, n_components = me_betas.shape
+    n_voxels, n_echos, _ = data_cat.shape
+    n_components = mixing.shape[1]
+    me_betas = np.zeros([n_voxels, n_echos, n_components])
+    for i_echo in range(n_echos):
+        me_betas[:, i_echo, :] = get_coeffs(data_cat[:, i_echo, :], mixing, add_const=True)
+
     mu = data_cat.mean(axis=-1, dtype=float)
     tes = np.reshape(tes, (n_echos, 1))
 
@@ -175,7 +211,10 @@ def calculate_f_maps(data_cat, z_maps, mixing, adaptive_mask, tes, f_max=500):
             pred_s0 = x1[:j_echo, :] * np.tile(coeffs_s0, (j_echo, 1))
             sse_s0 = (comp_betas[:j_echo] - pred_s0) ** 2
             sse_s0 = sse_s0.sum(axis=0)  # (S,) prediction error map
-            f_s0 = (alpha - sse_s0) * (j_echo - 1) / (sse_s0)
+            if n_independent_echos is None or n_independent_echos >= j_echo:
+                f_s0 = (alpha - sse_s0) * (j_echo - 1) / (sse_s0)
+            else:
+                f_s0 = (alpha - sse_s0) * (n_independent_echos - 1) / (sse_s0)
             f_s0[f_s0 > f_max] = f_max
             f_s0_maps[mask_idx, i_comp] = f_s0[mask_idx]
 
@@ -186,7 +225,10 @@ def calculate_f_maps(data_cat, z_maps, mixing, adaptive_mask, tes, f_max=500):
             pred_t2 = x2[:j_echo] * np.tile(coeffs_t2, (j_echo, 1))
             sse_t2 = (comp_betas[:j_echo] - pred_t2) ** 2
             sse_t2 = sse_t2.sum(axis=0)
-            f_t2 = (alpha - sse_t2) * (j_echo - 1) / (sse_t2)
+            if n_independent_echos is None or n_independent_echos >= j_echo:
+                f_t2 = (alpha - sse_t2) * (j_echo - 1) / (sse_t2)
+            else:
+                f_t2 = (alpha - sse_t2) * (n_independent_echos - 1) / (sse_t2)
             f_t2[f_t2 > f_max] = f_max
             f_t2_maps[mask_idx, i_comp] = f_t2[mask_idx]
 
@@ -196,45 +238,73 @@ def calculate_f_maps(data_cat, z_maps, mixing, adaptive_mask, tes, f_max=500):
     return f_t2_maps, f_s0_maps, pred_t2_maps, pred_s0_maps
 
 
-def threshold_map(maps, mask, ref_img, threshold, csize=None):
+def threshold_map(
+    *,
+    maps: np.ndarray,
+    mask_img: nb.Nifti1Image,
+    proportion_threshold: float = None,
+    value_threshold: float = None,
+    csize: typing.Union[int, None] = None,
+) -> np.ndarray:
     """Perform cluster-extent thresholding.
 
     Parameters
     ----------
-    maps : (M x C) array_like
-        Statistical maps to be thresholded.
-    mask : (S) array_like
-        Binary mask.
-    ref_img : img_like
-        Reference image to convert to niimgs with.
-    threshold : :obj:`float`
-        Value threshold to apply to maps.
+    maps : (M_s x C) array_like
+        Statistical maps to be thresholded. M_s is the number of voxels in the strict mask.
+    mask_img : img_like
+        Strict mask image to convert to niimgs with.
+    proportion_threshold : :obj:`float`
+        Proportion threshold to apply to maps. Values between 0 and 100.
+    value_threshold : float, optional
+        Value threshold to apply to maps. Default is None.
     csize : :obj:`int` or :obj:`None`, optional
         Minimum cluster size. If None, standard thresholding (non-cluster-extent) will be done.
         Default is None.
 
     Returns
     -------
-    maps_thresh : (M x C) array_like
+    maps_thresh : (M_s x C) array_like
     """
     n_voxels, n_components = maps.shape
-    maps_thresh = np.zeros([n_voxels, n_components], bool)
     if csize is None:
         csize = np.max([int(n_voxels * 0.0005) + 5, 20])
     else:
         csize = int(csize)
 
-    for i_comp in range(n_components):
-        # Cluster-extent threshold and binarize F-maps
-        ccimg = io.new_nii_like(ref_img, np.squeeze(utils.unmask(maps[:, i_comp], mask)))
+    value_threshold = get_value_thresholds(
+        maps=maps,
+        proportion_threshold=proportion_threshold,
+        value_threshold=value_threshold,
+    )
 
-        maps_thresh[:, i_comp] = utils.threshold_map(
-            ccimg, min_cluster_size=csize, threshold=threshold, mask=mask, binarize=True
-        )
-    return maps_thresh
+    # Cluster-extent threshold and binarize F-maps
+    # Avoid per-component `nilearn.masking.apply_mask()` here: it is expensive and triggers
+    # `safe_get_data()` which calls `gc.collect()` frequently. We already have `thresh_arr`
+    # in voxel space, so direct boolean indexing is equivalent.
+    mask_bool = np.asanyarray(mask_img.dataobj).astype(bool)
+    # Unmask once, then operate on NumPy volumes to avoid repeated niimg slicing
+    # and `get_fdata()` conversions inside `utils.threshold_map`.
+    img = masking.unmask(maps.T, mask_img)
+    img_arr = np.asanyarray(img.dataobj)
+    thresh_4d = utils.threshold_map(
+        img_arr,
+        min_cluster_size=csize,
+        threshold=value_threshold,
+        binarize=True,
+        sided="bi",
+    )
+    # Boolean indexing a 4D array with a 3D mask yields (n_voxels, n_components)
+    return thresh_4d[mask_bool]
 
 
-def threshold_to_match(maps, n_sig_voxels, mask, ref_img, csize=None):
+def threshold_to_match(
+    *,
+    maps: np.ndarray,
+    n_sig_voxels: np.ndarray,
+    mask_img: nb.Nifti1Image,
+    csize: typing.Union[int, None] = None,
+) -> np.ndarray:
     """Cluster-extent threshold a map to target number of significant voxels.
 
     Resulting maps have roughly the requested number of significant voxels, after cluster-extent
@@ -246,10 +316,8 @@ def threshold_to_match(maps, n_sig_voxels, mask, ref_img, csize=None):
         Statistical maps to be thresholded.
     n_sig_voxels : (C) array_like
         Number of significant voxels to threshold to, for each map in maps.
-    mask : (S) array_like
-        Binary mask.
-    ref_img : img_like
-        Reference image to convert to niimgs with.
+    mask_img : img_like
+        Strict mask image to convert to niimgs with.
     csize : :obj:`int` or :obj:`None`, optional
         Minimum cluster size. If None, standard thresholding (non-cluster-extent) will be done.
         Default is None.
@@ -262,51 +330,70 @@ def threshold_to_match(maps, n_sig_voxels, mask, ref_img, csize=None):
     assert maps.shape[1] == n_sig_voxels.shape[0]
 
     n_voxels, n_components = maps.shape
-    abs_maps = np.abs(maps)
     if csize is None:
         csize = np.max([int(n_voxels * 0.0005) + 5, 20])
     else:
         csize = int(csize)
 
-    clmaps = np.zeros([n_voxels, n_components], bool)
+    # Preserve original behavior (rank-based thresholding) while reducing memory/copying:
+    # - don't allocate abs(maps) for all components
+    # - avoid Nifti1Image + apply_mask by indexing thresholded 3D arrays with mask_bool
+    clmaps = np.zeros([n_voxels, n_components], dtype=bool)
+    mask_bool = np.asanyarray(mask_img.dataobj).astype(bool)
+
     for i_comp in range(n_components):
-        # Initial cluster-defining threshold is defined based on the number
-        # of significant voxels from the F-statistic maps. This threshold
-        # will be relaxed until the number of significant voxels from both
-        # maps is roughly equal.
-        ccimg = io.new_nii_like(ref_img, utils.unmask(stats.rankdata(abs_maps[:, i_comp]), mask))
-        step = int(n_sig_voxels[i_comp] / 10)
-        rank_thresh = n_voxels - n_sig_voxels[i_comp]
+        target = int(n_sig_voxels[i_comp])
+        if target <= 0:
+            clmaps[:, i_comp] = False
+            continue
+
+        # Rank-transform absolute values (matches prior semantics)
+        ranks = stats.rankdata(np.abs(maps[:, i_comp]))
+        ccimg = masking.unmask(ranks, mask_img)
+
+        step = max(int(target / 10), 1)
+        rank_thresh = n_voxels - target
 
         while True:
-            clmap = utils.threshold_map(
+            thresh_arr = utils.threshold_map(
                 ccimg,
                 min_cluster_size=csize,
                 threshold=rank_thresh,
-                mask=mask,
                 binarize=True,
+                sided="bi",
             )
+            clmap = thresh_arr[mask_bool] != 0
+            n_found = int(clmap.sum())
+
             if rank_thresh <= 0:  # all voxels significant
                 break
 
-            diff = n_sig_voxels[i_comp] - clmap.sum()
-            if diff < 0 or clmap.sum() == 0:
+            diff = target - n_found
+            if diff < 0 or n_found == 0:
                 rank_thresh += step
-                clmap = utils.threshold_map(
+                thresh_arr = utils.threshold_map(
                     ccimg,
                     min_cluster_size=csize,
                     threshold=rank_thresh,
-                    mask=mask,
                     binarize=True,
+                    sided="bi",
                 )
+                clmap = thresh_arr[mask_bool] != 0
                 break
             else:
                 rank_thresh -= step
+
         clmaps[:, i_comp] = clmap
+
     return clmaps
 
 
-def calculate_dependence_metrics(f_t2_maps, f_s0_maps, z_maps):
+def calculate_dependence_metrics(
+    *,
+    f_t2_maps: np.ndarray,
+    f_s0_maps: np.ndarray,
+    z_maps: np.ndarray,
+) -> typing.Tuple[np.ndarray, np.ndarray]:
     """Calculate Kappa and Rho metrics from F-statistic maps.
 
     Just a weighted average over voxels.
@@ -341,44 +428,224 @@ def calculate_dependence_metrics(f_t2_maps, f_s0_maps, z_maps):
     return kappas, rhos
 
 
-def calculate_varex(optcom_betas):
-    """Calculate unnormalized(?) variance explained from unstandardized parameter estimate maps.
+def calculate_varex(
+    *,
+    component_maps: np.ndarray,
+) -> np.ndarray:
+    """Calculate relative coefficient energy from parameter estimate maps.
+
+    This measure indicates the relative coefficient magnitude across voxels for each component.
 
     Parameters
     ----------
-    optcom_betas : (S x C) array_like
-        Component-wise, unstandardized parameter estimates from the regression
+    component_maps : (S x C) array_like
+        Component-wise parameter estimates from the regression
         of the optimally combined data against component time series.
 
     Returns
     -------
     varex : (C) array_like
-        Unnormalized variance explained for each component.
+        Average (across voxels) relative coefficient energy for each component,
+        on a scale from 0 to 100.
     """
-    compvar = (optcom_betas**2).sum(axis=0)
+    compvar = (component_maps**2).sum(axis=0)
     varex = 100 * (compvar / compvar.sum())
     return varex
 
 
-def calculate_varex_norm(weights):
-    """Calculate normalized variance explained from standardized parameter estimate maps.
+def calculate_total_r2(
+    *,
+    data_optcom: np.ndarray,
+    mixing: np.ndarray,
+) -> np.ndarray:
+    """Calculate mean voxel-wise variance explained by all components against the data.
 
     Parameters
     ----------
-    weights : (S x C) array_like
-        Standardized parameter estimate maps for components.
+    data_optcom : (S x T) array_like
+        Optimally combined data.
+    mixing : (T x C) array_like
+        Mixing matrix.
 
     Returns
     -------
-    varex_norm : (C) array_like
-        Normalized variance explained scaled from 0 to 1.
+    total_r2 : float
+        Mean (across voxels) total R-squared for all components, on a scale from 0 to 100.
     """
-    compvar = (weights**2).sum(axis=0)
-    varex_norm = compvar / compvar.sum()
-    return varex_norm
+    if data_optcom.shape[1] != mixing.shape[0]:
+        raise ValueError(
+            f"Second dimension (number of volumes) of data ({data_optcom.shape[1]}) "
+            f"does not match first dimension of mixing ({mixing.shape[0]})."
+        )
+
+    # Z-score over time
+    mixing = stats.zscore(mixing, axis=0)
+    data_optcom = stats.zscore(data_optcom, axis=1)
+    total_var = (data_optcom**2).sum()
+
+    beta = np.linalg.lstsq(mixing, data_optcom.T, rcond=None)[0]
+    pred_data = mixing.dot(beta)
+    total_r2 = 100 * (pred_data**2.0).sum() / total_var
+    return total_r2
 
 
-def compute_dice(clmaps1, clmaps2, axis=0):
+def calculate_marginal_r2(
+    *,
+    data_optcom: np.ndarray,
+    mixing: np.ndarray,
+) -> np.ndarray:
+    """Calculate mean voxel-wise marginal R-squared for each component against the data.
+
+    Parameters
+    ----------
+    data_optcom : (S x T) array_like
+        Optimally combined data.
+    mixing : (T x C) array_like
+        Mixing matrix.
+
+    Returns
+    -------
+    marginal_r2 : (C) array_like
+        Average (across voxels) marginal R-squared for each component, on a scale from 0 to 100.
+    """
+    if data_optcom.shape[1] != mixing.shape[0]:
+        raise ValueError(
+            f"Second dimension (number of volumes) of data ({data_optcom.shape[1]}) "
+            f"does not match first dimension of mixing ({mixing.shape[0]})."
+        )
+
+    n_vols = mixing.shape[0]
+
+    # Z-score over time
+    mixing = stats.zscore(mixing, axis=0)
+    data_optcom = stats.zscore(data_optcom, axis=1)
+
+    # S x C correlation matrix of each component with the data
+    # correlation = (1/T) * dat_z @ mix_z
+    # NOTE: We use population scaling here to match the output of np.corrcoef.
+    correlations = data_optcom @ mixing / n_vols
+    correlations = correlations**2
+    return 100 * correlations.mean(axis=0)
+
+
+def calculate_semipartial_r2(
+    *,
+    data_optcom: np.ndarray,
+    mixing: np.ndarray,
+) -> np.ndarray:
+    """Calculate mean voxelwise semi-partial R-squared for each regressor.
+
+    Semi-partial R^2 is the incremental variance explained by adding a
+    regressor to a model that already contains all other regressors.
+
+    For each voxel, this is the R-squared of the full model (all components) minus the
+    R-squared of the reduced model (all components except the target component).
+
+    We simplify the math by (1) orthogonalizing each component w.r.t. the other components
+    then (2) calculating the squared Pearson correlation between each orthogonalized
+    component and the data.
+    Because the data are z-scored, this squared correlation equals
+    ``cov(orthogonalized component, data) ** 2 / var(orthogonalized component)``.
+    The division by the orthogonalized component's variance matters when components are
+    correlated with one another, because orthogonalization then shrinks that variance below 1.
+
+    Parameters
+    ----------
+    data_optcom : (S x T) array_like
+        Optimally combined data.
+    mixing : (T x C) array_like
+        Mixing matrix.
+
+    Returns
+    -------
+    semi_partial_r2 : (C) array_like
+        Average (across voxels) semi-partial R-squared for each regressor,
+        on a scale from 0 to 100.
+    """
+    if data_optcom.shape[1] != mixing.shape[0]:
+        raise ValueError(
+            f"Second dimension (number of volumes) of data ({data_optcom.shape[1]}) "
+            f"does not match first dimension of mixing ({mixing.shape[0]})."
+        )
+
+    n_vols = mixing.shape[0]
+
+    # Z-score over time
+    mixing = stats.zscore(mixing, axis=0)
+    data_optcom = stats.zscore(data_optcom, axis=1)
+
+    # Orthogonalize each component with respect to the other components.
+    # The z-scored columns have zero mean, so the residualized columns do too.
+    mixing = _orthogonalize_by_others(arr=mixing)
+
+    # Variance left in each residualized component (1 - R-squared of the component
+    # on the other components).
+    # NOTE: We use population scaling here to match the output of np.corrcoef.
+    residual_var = (mixing**2).sum(axis=0) / n_vols
+
+    # S x C squared covariance of each residualized component with the z-scored data,
+    # divided by the residualized component's variance.
+    # This is the squared correlation between the residualized component and the data,
+    # which is the semi-partial R-squared.
+    # A component that is fully explained by the others has no unique variance, so its
+    # semi-partial R-squared is 0.
+    squared_cov = (data_optcom @ mixing / n_vols) ** 2
+    semipartial_r2 = np.divide(
+        squared_cov,
+        residual_var,
+        out=np.zeros_like(squared_cov, dtype=float),
+        where=residual_var > np.finfo(float).eps,
+    )
+    return 100 * semipartial_r2.mean(axis=0)
+
+
+def calculate_partial_r2(
+    *,
+    semipartial_r2: np.ndarray,
+    total_r2: float,
+) -> np.ndarray:
+    """Calculate mean voxelwise partial R-squared for each regressor.
+
+    This is equivalent to the variance explained by each component after regressing the other
+    components out of the data *and* the component itself. It is a conditional effect size.
+
+    We simplify the math by calculating partial R-squared as semi-partial R-squared /
+    (semi-partial R-squared + (100 - total R-squared)).
+    For a single voxel, this equals the squared correlation between the component and the
+    data after both have been residualized on the other components.
+    Because the inputs are voxel-wise averages, the output is this ratio computed from the
+    averaged semi-partial and total R-squared values, not the average of voxel-wise
+    partial R-squared values.
+
+    Parameters
+    ----------
+    semipartial_r2 : (C) array_like
+        Semi-partial R-squared for each component.
+    total_r2 : float
+        Total R-squared for all components.
+
+    Returns
+    -------
+    partial_r2 : (C) array_like
+        Average (across voxels) partial R-squared for each regressor, on a scale from 0 to 100.
+    """
+    unmodeled_r2 = 100 - total_r2
+    denominator = semipartial_r2 + unmodeled_r2
+    partial_r2 = np.divide(
+        semipartial_r2,
+        denominator,
+        out=np.zeros_like(semipartial_r2, dtype=float),
+        where=denominator != 0,
+    )
+    return 100 * partial_r2
+
+
+def compute_dice(
+    *,
+    clmaps1: np.ndarray,
+    clmaps2: np.ndarray,
+    axis: typing.Union[int, None] = 0,
+) -> np.ndarray:
     """Compute the Dice similarity index between two thresholded and binarized maps.
 
     NaNs are converted automatically to zeroes.
@@ -402,7 +669,14 @@ def compute_dice(clmaps1, clmaps2, axis=0):
     return dice_values
 
 
-def compute_signal_minus_noise_z(z_maps, z_clmaps, f_t2_maps, z_thresh=1.95):
+def compute_signal_minus_noise_z(
+    *,
+    z_maps: np.ndarray,
+    z_clmaps: np.ndarray,
+    f_t2_maps: np.ndarray,
+    value_threshold: float = None,
+    proportion_threshold: float = None,
+) -> typing.Tuple[np.ndarray, np.ndarray]:
     """Compare signal and noise z-statistic distributions with a two-sample t-test.
 
     Divide voxel-level thresholded F-statistic maps into distributions of
@@ -421,8 +695,12 @@ def compute_signal_minus_noise_z(z_maps, z_clmaps, f_t2_maps, z_thresh=1.95):
         Pseudo-F-statistic maps for components from TE-dependence models.
         Each voxel reflects the model fit for the component weights to the
         TE-dependence model across echoes.
-    z_thresh : float, optional
-        Z-statistic threshold for voxel-wise significance. Default is 1.95.
+    value_threshold : float, optional
+        Threshold for voxel-wise significance in input ``z_maps``. Default is None.
+    proportion_threshold : float, optional
+        Proportion threshold for voxel-wise significance in input ``z_maps``.
+        Values between 0 and 100.
+        Default is None.
 
     Returns
     -------
@@ -433,10 +711,16 @@ def compute_signal_minus_noise_z(z_maps, z_clmaps, f_t2_maps, z_thresh=1.95):
     """
     assert z_maps.shape == z_clmaps.shape == f_t2_maps.shape
 
+    value_threshold = get_value_thresholds(
+        maps=z_maps,
+        proportion_threshold=proportion_threshold,
+        value_threshold=value_threshold,
+    )
+
     n_components = z_maps.shape[1]
     signal_minus_noise_z = np.zeros(n_components)
     signal_minus_noise_p = np.zeros(n_components)
-    noise_idx = (np.abs(z_maps) > z_thresh) & (z_clmaps == 0)
+    noise_idx = (np.abs(z_maps) > value_threshold) & (z_clmaps == 0)
     countnoise = noise_idx.sum(axis=0)
     countsignal = z_clmaps.sum(axis=0)
     for i_comp in range(n_components):
@@ -464,7 +748,14 @@ def compute_signal_minus_noise_z(z_maps, z_clmaps, f_t2_maps, z_thresh=1.95):
     return signal_minus_noise_z, signal_minus_noise_p
 
 
-def compute_signal_minus_noise_t(z_maps, z_clmaps, f_t2_maps, z_thresh=1.95):
+def compute_signal_minus_noise_t(
+    *,
+    z_maps: np.ndarray,
+    z_clmaps: np.ndarray,
+    f_t2_maps: np.ndarray,
+    value_threshold: float = None,
+    proportion_threshold: float = None,
+) -> typing.Tuple[np.ndarray, np.ndarray]:
     """Compare signal and noise t-statistic distributions with a two-sample t-test.
 
     Divide voxel-level thresholded F-statistic maps into distributions of
@@ -482,8 +773,12 @@ def compute_signal_minus_noise_t(z_maps, z_clmaps, f_t2_maps, z_thresh=1.95):
         Pseudo-F-statistic maps for components from TE-dependence models.
         Each voxel reflects the model fit for the component weights to the
         TE-dependence model across echoes.
-    z_thresh : float, optional
-        Z-statistic threshold for voxel-wise significance. Default is 1.95.
+    value_threshold : float, optional
+        Threshold for voxel-wise significance in input ``z_maps``. Default is None.
+    proportion_threshold : float, optional
+        Proportion threshold for voxel-wise significance in input ``z_maps``.
+        Values between 0 and 100.
+        Default is None.
 
     Returns
     -------
@@ -494,15 +789,21 @@ def compute_signal_minus_noise_t(z_maps, z_clmaps, f_t2_maps, z_thresh=1.95):
     """
     assert z_maps.shape == z_clmaps.shape == f_t2_maps.shape
 
+    value_threshold = get_value_thresholds(
+        maps=z_maps,
+        proportion_threshold=proportion_threshold,
+        value_threshold=value_threshold,
+    )
+
     n_components = z_maps.shape[1]
     signal_minus_noise_t = np.zeros(n_components)
     signal_minus_noise_p = np.zeros(n_components)
-    noise_idx = (np.abs(z_maps) > z_thresh) & (z_clmaps == 0)
+    noise_idx = (np.abs(z_maps) > value_threshold) & (z_clmaps == 0)
     for i_comp in range(n_components):
         # NOTE: Why only compare distributions of *unique* F-statistics?
         noise_ft2_z = np.log10(np.unique(f_t2_maps[noise_idx[:, i_comp], i_comp]))
         signal_ft2_z = np.log10(np.unique(f_t2_maps[z_clmaps[:, i_comp] == 1, i_comp]))
-        (signal_minus_noise_t[i_comp], signal_minus_noise_p[i_comp]) = stats.ttest_ind(
+        signal_minus_noise_t[i_comp], signal_minus_noise_p[i_comp] = stats.ttest_ind(
             signal_ft2_z, noise_ft2_z, equal_var=False
         )
 
@@ -511,7 +812,10 @@ def compute_signal_minus_noise_t(z_maps, z_clmaps, f_t2_maps, z_thresh=1.95):
     return signal_minus_noise_t, signal_minus_noise_p
 
 
-def compute_countsignal(stat_cl_maps):
+def compute_countsignal(
+    *,
+    stat_cl_maps: np.ndarray,
+) -> np.ndarray:
     """Count the number of significant voxels in a set of cluster-extent thresholded maps.
 
     Parameters
@@ -528,7 +832,13 @@ def compute_countsignal(stat_cl_maps):
     return countsignal
 
 
-def compute_countnoise(stat_maps, stat_cl_maps, stat_thresh=1.95):
+def compute_countnoise(
+    *,
+    stat_maps: np.ndarray,
+    stat_cl_maps: np.ndarray,
+    value_threshold: float = None,
+    proportion_threshold: float = None,
+) -> np.ndarray:
     """Count the number of significant voxels from non-significant clusters.
 
     This is done after application of a cluster-defining threshold, but compared against results
@@ -540,9 +850,12 @@ def compute_countnoise(stat_maps, stat_cl_maps, stat_thresh=1.95):
         Unthresholded statistical maps.
     stat_cl_maps : (S x C) array_like
         Cluster-extent thresholded and binarized version of stat_maps.
-    stat_thresh : float, optional
-        Statistical threshold. Default is 1.95 (Z-statistic threshold
-        corresponding to p<X one-sided).
+    value_threshold : float, optional
+        Threshold for voxel-wise significance in input ``stat_maps``. Default is None.
+    proportion_threshold : float, optional
+        Proportion threshold for voxel-wise significance in input ``stat_maps``.
+        Values between 0 and 100.
+        Default is None.
 
     Returns
     -------
@@ -550,55 +863,112 @@ def compute_countnoise(stat_maps, stat_cl_maps, stat_thresh=1.95):
         Numbers of significant non-cluster voxels from the statistical maps.
     """
     assert stat_maps.shape == stat_cl_maps.shape
+    value_threshold = get_value_thresholds(
+        maps=stat_maps,
+        proportion_threshold=proportion_threshold,
+        value_threshold=value_threshold,
+    )
 
-    noise_idx = (np.abs(stat_maps) > stat_thresh) & (stat_cl_maps == 0)
+    noise_idx = (np.abs(stat_maps) > value_threshold) & (stat_cl_maps == 0)
     countnoise = noise_idx.sum(axis=0)
     return countnoise
 
 
-def generate_decision_table_score(kappa, dice_ft2, signal_minus_noise_t, countnoise, countsig_ft2):
-    """Generate a five-metric decision table.
+def generate_decision_table_score(
+    *,
+    ascending: typing.List[np.ndarray] = None,
+    descending: typing.List[np.ndarray] = None,
+) -> np.ndarray:
+    """Generate a decision table score from an arbitrary set of metrics.
 
-    Metrics are ranked in either descending or ascending order if they measure TE-dependence or
-    -independence, respectively, and are then averaged for each component.
+    Each metric array is ranked across components. Metrics in ``descending``
+    are ranked so that higher values receive lower (better) scores, while
+    metrics in ``ascending`` are ranked so that lower values receive lower
+    (better) scores. The ranks are then averaged per component.
 
     Parameters
     ----------
-    kappa : (C) array_like
-        Pseudo-F-statistics for TE-dependence model.
-    dice_ft2 : (C) array_like
-        Dice similarity index for cluster-extent thresholded beta maps and
-        cluster-extent thresholded TE-dependence F-statistic maps.
-    signal_minus_noise_t : (C) array_like
-        Signal-noise t-statistic metrics.
-    countnoise : (C) array_like
-        Numbers of significant non-cluster voxels from the thresholded beta
-        maps.
-    countsig_ft2 : (C) array_like
-        Numbers of significant voxels from clusters from the thresholded
-        TE-dependence F-statistic maps.
+    ascending : list of (C,) array_like, optional
+        Metric arrays where **lower values are better**.
+        Ranked with ``rankdata(x)`` (rank 1 = smallest value).
+    descending : list of (C,) array_like, optional
+        Metric arrays where **higher values are better**.
+        Ranked with ``n - rankdata(x)`` (rank 0 = largest value).
 
     Returns
     -------
     d_table_score : (C) array_like
-        Decision table metric scores.
+        Decision table metric scores. Lower values indicate "better"
+        components (e.g., more TE-dependent).
     """
-    assert (
-        kappa.shape
-        == dice_ft2.shape
-        == signal_minus_noise_t.shape
-        == countnoise.shape
-        == countsig_ft2.shape
-    )
+    if ascending is None:
+        ascending = []
+    if descending is None:
+        descending = []
 
-    d_table_rank = np.vstack(
-        [
-            len(kappa) - stats.rankdata(kappa),
-            len(kappa) - stats.rankdata(dice_ft2),
-            len(kappa) - stats.rankdata(signal_minus_noise_t),
-            stats.rankdata(countnoise),
-            len(kappa) - stats.rankdata(countsig_ft2),
-        ]
-    ).T
+    if not ascending and not descending:
+        raise ValueError("At least one of `ascending` or `descending` must be provided.")
+
+    all_metrics = ascending + descending
+    n = len(all_metrics[0])
+    if not all(m.shape == (n,) for m in all_metrics):
+        raise ValueError("All metric arrays must be 1-D and have the same length.")
+
+    ranks = []
+    for metric in ascending:
+        ranks.append(stats.rankdata(metric))
+    for metric in descending:
+        ranks.append(n - stats.rankdata(metric))
+
+    d_table_rank = np.vstack(ranks).T
     d_table_score = d_table_rank.mean(axis=1)
     return d_table_score
+
+
+def compute_kappa_rho_difference(*, kappa: np.ndarray, rho: np.ndarray) -> np.ndarray:
+    """Compute the proportion of pseudo-F-statistics that is dominated by either kappa or rho.
+
+    Parameters
+    ----------
+    kappa : (C) array_like
+        Kappa values.
+    rho : (C) array_like
+        Rho values.
+
+    Returns
+    -------
+    kappa_rho_difference : (C) array_like
+        Proportion of pseudo-F-statistics that is dominated by either kappa or rho.
+        Higher values indicate that either kappa or rho is dominating the component.
+        Lower values indicate that both kappa and rho are contributing to the component.
+    """
+    assert kappa.shape == rho.shape
+
+    return np.abs(kappa - rho) / (kappa + rho)
+
+
+def _orthogonalize_by_others(*, arr: np.ndarray) -> np.ndarray:
+    """Orthogonalize each column of the input array with respect to the other columns.
+
+    Parameters
+    ----------
+    arr : (T x C) array_like
+        Array to orthogonalize.
+
+    Returns
+    -------
+    out : (T x C) array_like
+        Orthogonalized array.
+    """
+    arr = np.asarray(arr, float)
+    n_components = arr.shape[1]
+    out = np.empty_like(arr)
+
+    for j_comp in range(n_components):
+        others = np.delete(arr, j_comp, axis=1)
+        # coefficients for projecting column j onto the span of the other columns
+        coef = np.linalg.lstsq(others, arr[:, j_comp], rcond=None)[0]
+        proj = others @ coef
+        out[:, j_comp] = arr[:, j_comp] - proj
+
+    return out

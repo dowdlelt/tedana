@@ -314,6 +314,87 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "martaarbizu",
+      "name": "Marta Arbizu Gómez",
+      "avatar_url": "https://avatars.githubusercontent.com/u/127724722?v=4",
+      "profile": "https://github.com/martaarbizu",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "mvdoc",
+      "name": "Matteo Visconti di Oleggio Castello",
+      "avatar_url": "https://avatars.githubusercontent.com/u/6150554?v=4",
+      "profile": "https://github.com/mvdoc",
+      "contributions": [
+        "code",
+        "bug",
+        "doc"
+      ]
+    },
+    {
+      "login": "Lestropie",
+      "name": "Robert Smith",
+      "avatar_url": "https://avatars.githubusercontent.com/u/5637955?v=4",
+      "profile": "http://www.mrtrix.org",
+      "contributions": [
+        "code",
+        "design",
+        "ideas",
+        "review"
+      ]
+    },
+    {
+      "login": "BahmanTahayori",
+      "name": "Bahman ",
+      "avatar_url": "https://avatars.githubusercontent.com/u/19523962?v=4",
+      "profile": "https://github.com/BahmanTahayori",
+      "contributions": [
+        "code",
+        "design",
+        "ideas"
+      ]
+    },
+    {
+      "login": "katielamar",
+      "name": "Katie Lamar",
+      "avatar_url": "https://avatars.githubusercontent.com/u/65981856?v=4",
+      "profile": "https://katielamar.github.io/",
+      "contributions": [
+        "code",
+        "design",
+        "ideas"
+      ]
+    },
+    {
+      "login": "marlyr",
+      "name": "Marly Rubin",
+      "avatar_url": "https://avatars.githubusercontent.com/u/75410817?v=4",
+      "profile": "https://marlyr.github.io/",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "mauspad",
+      "name": "Xue",
+      "avatar_url": "https://avatars.githubusercontent.com/u/84593296?v=4",
+      "profile": "https://github.com/mauspad",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "cmahlen",
+      "name": "cmahlen",
+      "avatar_url": "https://avatars.githubusercontent.com/u/45951108?v=4",
+      "profile": "https://github.com/cmahlen",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "contributorsPerLine": 5,

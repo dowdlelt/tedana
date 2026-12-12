@@ -1,0 +1,82 @@
+name: Tox
+
+on:
+  push:
+    branches:
+      - '*'
+  pull_request:
+    branches:
+      - main
+
+defaults:
+  run:
+    shell: bash
+
+# Force tox and pytest to use color
+env:
+  FORCE_COLOR: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # Let the other jobs finish if a new release on PyPI breaks the pypi job.
+      fail-fast: false
+      matrix:
+        os: ['ubuntu-latest']
+        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14']
+        dependencies: ['latest']
+        include:
+          - os: ubuntu-latest
+            python-version: '3.10'
+            dependencies: 'min'
+          # Resolve the newest dependencies from PyPI instead of using uv.lock, like a fresh
+          # pip install does.
+          - os: ubuntu-latest
+            python-version: '3.14'
+            dependencies: 'pypi'
+
+    env:
+      DEPENDS: ${{ matrix.dependencies }}
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Install the latest version of uv
+        uses: astral-sh/setup-uv@v10.4.0
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Display Python version
+        run: python -c "import sys; print(sys.version)"
+      - name: Install tox
+        run: |
+          uv tool install --with=tox-uv tox
+      - name: Show tox config
+        run: tox c
+      # Unit tests load the three-echo dataset from OSF, so cache it between runs.
+      # The min and pypi environments install tedana non-editably, so their tests look for the
+      # data elsewhere and do not benefit from this cache.
+      - name: Cache test data
+        uses: actions/cache@v6.1.0
+        with:
+          path: .testing_data_cache/three-echo/TED.three-echo
+          key: testdata-v1-three-echo-${{ hashFiles('tedana/tests/utils.py') }}
+      - name: Run tox
+        run: tox -v --exit-and-dump-after 1200 -e "py${PYTHON_VERSION//./}-${DEPENDS}"
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+      - uses: codecov/codecov-action@v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+        if: ${{ always() }}
